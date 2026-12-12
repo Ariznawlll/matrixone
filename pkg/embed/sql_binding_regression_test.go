@@ -82,13 +82,16 @@ func TestSQLBindingRegressions(t *testing.T) {
 		t.Run("returning_target_scope", func(t *testing.T) {
 			exec(t, "create table mutations(id int primary key, v int)")
 			exec(t, "insert into mutations values (1,7),(2,8)")
-			for _, stmt := range []string{
-				"update mutations as x set v=11 where x.id=1 returning mutations.id",
-				"update mutations as x set v=11 where x.id=1 returning mutations.*",
-				"delete from mutations as x where x.id=1 returning mutations.id + 1",
-				"delete from mutations as x where x.id=1 returning mutations.*",
+			for _, tc := range []struct {
+				stmt, message string
+				code          uint16
+			}{
+				{"update mutations as x set v=11 where x.id=1 returning mutations.id", "non-target source in RETURNING expression", 20105},
+				{"update mutations as x set v=11 where x.id=1 returning mutations.*", "missing FROM-clause entry for table 'mutations'", 20301},
+				{"delete from mutations as x where x.id=1 returning mutations.id + 1", "non-target source in RETURNING expression", 20105},
+				{"delete from mutations as x where x.id=1 returning mutations.*", "missing FROM-clause entry for table 'mutations'", 20301},
 			} {
-				reject(t, stmt, "non-target source in RETURNING expression", 0)
+				reject(t, tc.stmt, tc.message, tc.code)
 				rows(t, "select id,v from mutations order by id", []sql.NullString{value("1"), value("7")}, []sql.NullString{value("2"), value("8")})
 			}
 			rows(t, "update mutations as x set v=11 where x.id=1 returning x.*", []sql.NullString{value("1"), value("11")})
