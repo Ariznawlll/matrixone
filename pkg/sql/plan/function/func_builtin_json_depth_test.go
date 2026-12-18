@@ -60,7 +60,15 @@ func TestJsonDepthRegistrationAndTypeCheck(t *testing.T) {
 		{Oid: types.T_varchar, Size: 24, Width: 16, Charset: types.CharsetBinary},
 	} {
 		_, err := GetFunctionByName(ctx, "json_depth", []types.Type{typ})
-		require.Error(t, err, typ)
+		var invalid *moerr.Error
+		require.ErrorAs(t, err, &invalid, typ)
+		want := uint16(3146)
+		switch typ.Oid {
+		case types.T_binary, types.T_varbinary, types.T_blob, types.T_varchar:
+			want = 3144
+		}
+		require.Equal(t, want, invalid.MySQLCode(), typ)
+		require.Equal(t, "22032", invalid.SqlState(), typ)
 	}
 	_, err := GetFunctionByName(ctx, "json_depth", nil)
 	require.Error(t, err)

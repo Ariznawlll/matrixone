@@ -28,8 +28,7 @@ import (
 // JSON_DEPTH. Binary string domains are opaque values, even when their OID is
 // text-shaped, and must not be parsed as JSON documents.
 func jsonDepthStringTypeSupported(typ types.Type) bool {
-	return typ.Oid.IsMySQLString() && typ.Charset != types.CharsetBinary &&
-		typ.Oid != types.T_binary && typ.Oid != types.T_varbinary && typ.Oid != types.T_blob
+	return typ.Oid.IsMySQLString() && !jsonDepthBinaryString(typ)
 }
 
 func jsonDepthTypeSupported(typ types.Type) bool {
@@ -37,10 +36,18 @@ func jsonDepthTypeSupported(typ types.Type) bool {
 		jsonDepthStringTypeSupported(typ)
 }
 
-func jsonDepthInvalidType(proc *process.Process) error {
+func jsonDepthBinaryString(typ types.Type) bool {
+	return typ.Oid == types.T_binary || typ.Oid == types.T_varbinary || typ.Oid == types.T_blob ||
+		(typ.Oid.IsMySQLString() && typ.Charset == types.CharsetBinary)
+}
+
+func jsonDepthInvalidType(proc *process.Process, input *vector.Vector) error {
 	ctx := context.Background()
 	if proc != nil && proc.Ctx != nil {
 		ctx = proc.Ctx
+	}
+	if input.GetPrepareParamKind() == vector.PrepareParamNone && jsonDepthBinaryString(*input.GetType()) {
+		return moerr.NewInvalidJSONCharset(ctx)
 	}
 	return moerr.NewInvalidTypeForJSON(ctx, 1, "json_depth")
 }
@@ -82,7 +89,7 @@ func jsonDepthCheckPreparedInput(
 			continue
 		}
 		if !input.IsNull(uint64(row)) {
-			return jsonDepthInvalidType(proc)
+			return jsonDepthInvalidType(proc, input)
 		}
 	}
 	return nil

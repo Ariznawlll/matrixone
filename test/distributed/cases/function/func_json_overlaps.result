@@ -104,9 +104,9 @@ select json_overlaps(cast('[1,2]' as json), cast('[2,3]' as json));
 ➤ json_overlaps(cast([1,2] as json), cast([2,3] as json))[-5,64,0]  𝄀
 1
 select json_overlaps(1, '1');
-Invalid data type for JSON data in argument 1 to function json_overlaps; a JSON string or JSON type is required.
+Data truncation: Invalid data type for JSON data in argument 1 to function json_overlaps; a JSON string or JSON type is required.
 select json_overlaps(true, '1');
-Invalid data type for JSON data in argument 1 to function json_overlaps; a JSON string or JSON type is required.
+Data truncation: Invalid data type for JSON data in argument 1 to function json_overlaps; a JSON string or JSON type is required.
 drop table if exists t_json_overlaps_prepared_probe;
 create table t_json_overlaps_prepared_probe (id int, probe varchar(4096));
 insert into t_json_overlaps_prepared_probe values

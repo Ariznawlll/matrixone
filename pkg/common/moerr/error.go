@@ -129,6 +129,7 @@ const (
 	ErrDupValueInType uint16 = 20353
 
 	ErrInvalidJSONTextInParam uint16 = 20366
+	ErrInvalidJSONCharset     uint16 = 20367
 
 	ErrDropNonExistsTable uint16 = 20345
 
@@ -460,7 +461,8 @@ var errorMsgRefer = map[uint16]moErrorMsgItem{
 	ErrUnsupportedDML:       {ER_UNKNOWN_ERROR, []string{MySQLDefaultSqlState}, "unsupported DML: %s"},
 	ErrOperandColumns:       {ER_OPERAND_COLUMNS, []string{"21000"}, "Operand should contain %d column(s)"},
 	ErrSubqueryNo1Row:       {ER_SUBQUERY_NO_1_ROW, []string{"21000"}, "Subquery returns more than 1 row"},
-	ErrInvalidTypeForJSON:   {ER_UNKNOWN_ERROR, []string{MySQLDefaultSqlState}, "Invalid data type for JSON data in argument %d to function %s; a JSON string or JSON type is required."},
+	ErrInvalidJSONCharset:   {ER_INVALID_JSON_CHARSET, []string{"22032"}, "Cannot create a JSON value from a string with CHARACTER SET 'binary'."},
+	ErrInvalidTypeForJSON:   {ER_INVALID_TYPE_FOR_JSON, []string{"22032"}, "Invalid data type for JSON data in argument %d to function %s; a JSON string or JSON type is required."},
 	ErrCannotConvertString:  {ER_CANNOT_CONVERT_STRING, []string{MySQLDefaultSqlState}, "Cannot convert string '%.64s' from %s to %s"},
 	ErrUnknownStmtHandler:   {ER_UNKNOWN_STMT_HANDLER, []string{MySQLDefaultSqlState}, "Unknown prepared statement handler (%s) given to %s"},
 	ErrViewWrongList:        {ER_VIEW_WRONG_LIST, []string{MySQLDefaultSqlState}, "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"},
@@ -1199,6 +1201,10 @@ func NewWindowInvalidUse(ctx context.Context, function string) *Error {
 
 func NewInvalidJSONTextInParam(ctx context.Context, argument int, function string) *Error {
 	return newError(ctx, ErrInvalidJSONTextInParam, argument, function)
+}
+
+func NewInvalidJSONCharset(ctx context.Context) *Error {
+	return newError(ctx, ErrInvalidJSONCharset)
 }
 
 func NewInvalidTypeForJSON(ctx context.Context, argument int, function string) *Error {

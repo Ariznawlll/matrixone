@@ -202,6 +202,10 @@ func TestPreparedJsonDepthOverMySQLProtocol(t *testing.T) {
 					var mysqlErr *mysql.MySQLError
 					require.ErrorAs(t, err, &mysqlErr)
 					require.Contains(t, mysqlErr.Message, tc.errorText)
+					if tc.typ == byte(defines.MYSQL_TYPE_LONGLONG) || tc.typ == byte(defines.MYSQL_TYPE_BLOB) {
+						require.EqualValues(t, 3146, mysqlErr.Number)
+						require.Equal(t, "22032", string(mysqlErr.SQLState[:]))
+					}
 					if tc.typ == byte(defines.MYSQL_TYPE_DATE) {
 						require.Equal(t, directDateErr.Number, mysqlErr.Number)
 						require.Equal(t, directDateErr.SQLState, mysqlErr.SQLState)
