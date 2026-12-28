@@ -50,8 +50,8 @@ func bindRawTextKeys(table *TableDef) *TableDef {
 // and utf8mb4_unicode_ci) onto the scan schema without altering catalog storage.
 func bindColumnCollations(ctx context.Context, table *TableDef) *TableDef {
 	bound := bindRawTextKeys(table)
-	declared, _ := declaredColumnCollations(ctx, bound)
-	if len(declared) == 0 {
+	declared, fallback := scanColumnCollations(ctx, bound, true)
+	if len(declared) == 0 && fallback.collation != "utf8mb4_0900_ai_ci" {
 		return bound
 	}
 	for i, col := range bound.Cols {
@@ -59,8 +59,8 @@ func bindColumnCollations(ctx context.Context, table *TableDef) *TableDef {
 			continue
 		}
 		name, ok := declared[col.Name]
-		if !ok {
-			continue
+		if !ok && fallback.collation == "utf8mb4_0900_ai_ci" {
+			name = fallback.collation
 		}
 		var identity uint32
 		switch name {
@@ -142,6 +142,9 @@ func columnCollationAttribute(attrs []tree.ColumnAttribute) string {
 // declaredColumnCollations reads display and replay metadata without changing
 // the released encoding of column types in mo_columns.
 func declaredColumnCollations(ctx context.Context, table *TableDef) (map[string]string, enumDDLDefault) {
+	return scanColumnCollations(ctx, table, false)
+}
+func scanColumnCollations(ctx context.Context, table *TableDef, scan bool) (map[string]string, enumDDLDefault) {
 	if table == nil {
 		return nil, enumDDLDefault{}
 	}
@@ -174,6 +177,27 @@ func declaredColumnCollations(ctx context.Context, table *TableDef) (map[string]
 			tableDefault = enumDDLDefault{charset: fallback.Charset, collation: fallback.Collation}
 		} else {
 			tableDefault.collation = types.EnumCollationName(table.DefaultCharset)
+		}
+	}
+	// A column charset starts a new collation domain, even without COLLATE.
+	if scan && tableDefault.collation == "utf8mb4_0900_ai_ci" {
+		for _, item := range create.Defs {
+			col, ok := item.(*tree.ColumnTableDef)
+			if !ok {
+				continue
+			}
+			if _, ok := declared[col.Name.ColName()]; ok {
+				continue
+			}
+			for _, attr := range col.Attributes {
+				if _, ok := attr.(*tree.AttributeCharset); ok {
+					if declared == nil {
+						declared = make(map[string]string)
+					}
+					declared[col.Name.ColName()] = ""
+					break
+				}
+			}
 		}
 	}
 	return declared, tableDefault
