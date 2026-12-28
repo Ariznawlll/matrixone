@@ -64,6 +64,8 @@ func bindColumnCollations(ctx context.Context, table *TableDef) *TableDef {
 		}
 		var identity uint32
 		switch name {
+		case "utf8mb4_bin":
+			identity = types.EnumCollationUTF8Bin
 		case "utf8mb4_0900_ai_ci":
 			identity = uca0900AICollation
 		case "utf8mb4_unicode_ci", "utf8_unicode_ci", "utf8mb3_unicode_ci":
@@ -88,7 +90,7 @@ func hasRawTextKey(table *TableDef, name string) bool {
 		if !idx.Unique || !slices.Contains(idx.Parts, name) {
 			continue
 		}
-		if unicodeCIIndex(idx) {
+		if unicodeCIIndex(idx) || uca0900Index(idx) {
 			return false
 		}
 		raw = true

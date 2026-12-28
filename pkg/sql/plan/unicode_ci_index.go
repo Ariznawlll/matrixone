@@ -28,10 +28,37 @@ import (
 // reinterpret the stored bytes of an unmarked index on upgrade.
 const unicodeCIIndexVersion = "utf8mb4_unicode_ci_v1"
 
+const uca0900IndexVersion = "utf8mb4_0900_ai_ci_v1"
+
+func uca0900Index(idx *IndexDef) bool {
+	if idx == nil || !idx.Unique || len(idx.Parts) != 1 || !strings.Contains(idx.IndexAlgoParams, uca0900IndexVersion) {
+		return false
+	}
+	params, err := catalog.IndexParamsStringToMap(idx.IndexAlgoParams)
+	return err == nil && params["key_encoding"] == uca0900IndexVersion
+}
+
 func markUnicodeCIIndexes(stmt *tree.CreateTable, create *pb.CreateTable) error {
+	fallback := enumCreateTableDefault(stmt.Options)
 	for _, item := range stmt.Defs {
 		col, ok := item.(*tree.ColumnTableDef)
-		if !ok || columnCollationAttribute(col.Attributes) != "utf8mb4_unicode_ci" {
+		if !ok {
+			continue
+		}
+		name := columnCollationAttribute(col.Attributes)
+		if name == "" && strings.EqualFold(fallback.collation, "utf8mb4_0900_ai_ci") {
+			name = "utf8mb4_0900_ai_ci"
+			for _, attr := range col.Attributes {
+				if _, ok := attr.(*tree.AttributeCharset); ok {
+					name = ""
+					break
+				}
+			}
+		}
+		version := unicodeCIIndexVersion
+		if name == "utf8mb4_0900_ai_ci" && stmt.InheritedTableDefault == nil {
+			version = uca0900IndexVersion
+		} else if name != "utf8mb4_unicode_ci" {
 			continue
 		}
 		for _, idx := range create.TableDef.Indexes {
@@ -42,7 +69,7 @@ func markUnicodeCIIndexes(stmt *tree.CreateTable, create *pb.CreateTable) error 
 				if hidden.Name != idx.IndexTableName || len(hidden.Cols) == 0 || types.T(hidden.Cols[0].Typ.Id) != types.T_varchar {
 					continue
 				}
-				attrs, err := catalog.IndexParamsMapToJsonString(map[string]string{"key_encoding": unicodeCIIndexVersion})
+				attrs, err := catalog.IndexParamsMapToJsonString(map[string]string{"key_encoding": version})
 				if err != nil {
 					return err
 				}
@@ -63,16 +90,17 @@ func unicodeCIIndex(idx *IndexDef) bool {
 
 // Positive values select a legacy prefix transform (substring).
 // unicodeCIWeightPart (-1) denotes a full-column Unicode CI weight key.
-// Values <= binaryPrefixBytesV1Base (-2) encode a bytes_v1 prefix transform
-// with length = -transform - 1. Negative encodings are local to the planner
+// Values <= binaryPrefixBytesV1Base (-3) encode a bytes_v1 prefix transform
+// with length = -transform - 2. Negative encodings are local to the planner
 // binder and are never persisted.
 const (
 	unicodeCIWeightPart     = -1
-	binaryPrefixBytesV1Base = -2
+	uca0900WeightPart       = -2
+	binaryPrefixBytesV1Base = -3
 )
 
 func encodeBinaryPrefixBytesV1Transform(length int) int {
-	return -length - 1
+	return -length - 2
 }
 
 func decodeIndexPrefixTransform(transform int) (length int, binaryBytesV1 bool) {
@@ -80,12 +108,15 @@ func decodeIndexPrefixTransform(transform int) (length int, binaryBytesV1 bool) 
 		return transform, false
 	}
 	if transform <= binaryPrefixBytesV1Base {
-		return -transform - 1, true
+		return -transform - 2, true
 	}
 	return 0, false
 }
 
 func indexPartTransforms(idx *IndexDef) (map[string]int, error) {
+	if uca0900Index(idx) {
+		return map[string]int{idx.Parts[0]: uca0900WeightPart}, nil
+	}
 	if unicodeCIIndex(idx) {
 		return map[string]int{idx.Parts[0]: unicodeCIWeightPart}, nil
 	}

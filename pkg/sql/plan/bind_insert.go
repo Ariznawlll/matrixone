@@ -156,6 +156,9 @@ func (builder *QueryBuilder) makeIndexPartExpr(
 	}
 
 	transform := prefixLengths[colName]
+	if transform == uca0900WeightPart {
+		return BindFuncExprImplByPlanExpr(builder.GetContext(), "_uca0900_ai_ci_key", []*Expr{expr})
+	}
 	if transform == unicodeCIWeightPart {
 		return unicodeWeight(builder.GetContext(), expr)
 	}
@@ -174,6 +177,9 @@ func (builder *QueryBuilder) makeIndexPartExprFromInputExpr(
 ) (*plan.Expr, error) {
 	expr := DeepCopyExpr(inputExpr)
 	transform := prefixLengths[colName]
+	if transform == uca0900WeightPart {
+		return BindFuncExprImplByPlanExpr(builder.GetContext(), "_uca0900_ai_ci_key", []*Expr{expr})
+	}
 	if transform == unicodeCIWeightPart {
 		return unicodeWeight(builder.GetContext(), expr)
 	}
