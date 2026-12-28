@@ -75,3 +75,36 @@ func TestUnicodeCIIndexCoveringUsesOriginalValues(t *testing.T) {
 		require.Equal(t, plainValues, forcedValues)
 	})
 }
+
+func TestUnicodeCIInherited0900(t *testing.T) {
+	RunBaseClusterTests(t, func(cluster Cluster) {
+		ctx := t.Context()
+		cn, err := cluster.GetCNService(0)
+		require.NoError(t, err)
+		db, err := sql.Open("mysql", fmt.Sprintf("dump:111@tcp(127.0.0.1:%d)/", cn.GetServiceConfig().CN.Frontend.Port))
+		require.NoError(t, err)
+		defer db.Close()
+		conn, err := db.Conn(ctx)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		const database = "inherited_0900"
+		exec := func(query string) {
+			t.Helper()
+			_, err := conn.ExecContext(ctx, query)
+			require.NoError(t, err, query)
+		}
+		exec("create database " + database)
+		defer conn.ExecContext(ctx, "drop database "+database)
+		exec("use " + database)
+		exec("create table t(i int primary key,v varchar(30), b varchar(30) collate utf8mb4_bin) collate utf8mb4_0900_ai_ci")
+		exec("insert into t values(1,'café','a '),(2,'CAFE','A'),(3,'CAFE ','a')")
+		var n, d, b int
+		require.NoError(t, conn.QueryRowContext(ctx, "select count(*),count(distinct v),sum(b='a') from t where v=?", "cafe").Scan(&n, &d, &b))
+		require.Equal(t, []int{2, 1, 1}, []int{n, d, b})
+		exec("create table u(i int primary key,v varchar(30) unique) collate utf8mb4_0900_ai_ci")
+		exec("insert into u values(1,'a'),(2,'a ')")
+		_, err = conn.ExecContext(ctx, "insert into u values(3,'A')")
+		require.ErrorContains(t, err, "1062")
+	})
+}
