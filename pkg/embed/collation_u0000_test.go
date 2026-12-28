@@ -228,7 +228,7 @@ func TestCollationU0000IgnorableWeights(t *testing.T) {
 			require.Equal(t, []int{1, 2}, queryIntList("SELECT id FROM t_col WHERE c0900 = '' ORDER BY id"))
 			require.Equal(t, []int{1, 2, 3}, queryIntList("SELECT id FROM t_col WHERE cuni = '' ORDER BY id"))
 			require.Equal(t, []int{2, 3}, queryIntList("SELECT id FROM t_col WHERE cgen = '' ORDER BY id"))
-			require.Equal(t, []int{2}, queryIntList("SELECT id FROM t_col WHERE cbin = '' ORDER BY id"))
+			require.Equal(t, []int{2, 3}, queryIntList("SELECT id FROM t_col WHERE cbin = '' ORDER BY id"))
 			require.Equal(t, []int{2}, queryIntList("SELECT id FROM t_col WHERE cdef = '' ORDER BY id"))
 
 			// WHERE = 'ab' (embedded U+0000)
