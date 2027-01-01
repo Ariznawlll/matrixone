@@ -33,6 +33,7 @@ import (
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	"github.com/matrixorigin/matrixone/pkg/fileservice"
 	mock_frontend "github.com/matrixorigin/matrixone/pkg/frontend/test"
+	"github.com/matrixorigin/matrixone/pkg/incrservice"
 	"github.com/matrixorigin/matrixone/pkg/objectio"
 	"github.com/matrixorigin/matrixone/pkg/objectio/ioutil"
 	"github.com/matrixorigin/matrixone/pkg/pb/api"
@@ -185,9 +186,21 @@ func TestRenameAsReplacementRejectsUnrelatedSource(t *testing.T) {
 func newResetTxnForTest(t *testing.T, eng *Engine) (client.TxnOperator, *Transaction) {
 	t.Helper()
 
+	// NewTestTxnOperator installs a fresh default runtime. Only the service
+	// created on that runtime belongs to this fixture.
+	previous := runtime.ServiceRuntime("")
+	t.Cleanup(func() { runtime.SetupServiceBasedRuntime("", previous) })
 	op, closeFn := client.NewTestTxnOperator(context.Background())
 	t.Cleanup(closeFn)
-	proc := testutil.NewProc(t)
+
+	testutil.SetupAutoIncrService("")
+	t.Cleanup(incrservice.GetAutoIncrementService("").Close)
+	mp := mpool.MustNewZeroNoFixed()
+	t.Cleanup(func() {
+		defer mpool.DeleteMPool(mp)
+		require.Zero(t, mp.CurrNB())
+	})
+	proc := testutil.NewProcessWithMPool(t, "", mp)
 	t.Cleanup(proc.Free)
 	txn := &Transaction{
 		op:          op,
