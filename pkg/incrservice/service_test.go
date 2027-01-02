@@ -64,22 +64,69 @@ type failingGetColumnsStore struct {
 	err error
 }
 
+// A gate blocks one store call. Each release belongs to its own call, even
+// when the next gate is armed before the first operation finishes.
+type storeGate struct {
+	mu               sync.Mutex
+	started, release chan struct{}
+}
+
+func (g *storeGate) blockNext() (<-chan struct{}, func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	release := make(chan struct{})
+	g.started, g.release = make(chan struct{}), release
+	return g.started, sync.OnceFunc(func() { close(release) })
+}
+
+func (g *storeGate) wait(ctx context.Context) error {
+	g.mu.Lock()
+	started, release := g.started, g.release
+	g.started, g.release = nil, nil
+	g.mu.Unlock()
+	if started == nil {
+		return nil
+	}
+	close(started)
+	select {
+	case <-release:
+	case <-ctx.Done():
+	}
+	return context.Cause(ctx)
+}
+
+func TestStoreGateOverlappingCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g storeGate
+		pause := func() (func(), <-chan error) {
+			started, release := g.blockNext()
+			done := make(chan error, 1)
+			go func() { done <- g.wait(t.Context()) }()
+			<-started
+			return release, done
+		}
+		first, a := pause()
+		defer first()
+		second, b := pause()
+		defer second()
+		first()
+		synctest.Wait()
+		require.Len(t, a, 1)
+		require.Empty(t, b)
+		require.NoError(t, <-a)
+		second()
+		require.NoError(t, <-b)
+	})
+}
+
 type blockingGetColumnsStore struct {
 	IncrValueStore
-
-	mu      sync.Mutex
-	block   bool
-	started chan struct{}
-	release chan struct{}
+	storeGate
 }
 
 type blockingAllocateStore struct {
 	IncrValueStore
-
-	mu      sync.Mutex
-	block   bool
-	started chan struct{}
-	release chan struct{}
+	storeGate
 }
 
 type deadlineCheckingForceSetOffsetStore struct {
@@ -102,16 +149,6 @@ func (s *deadlineCheckingForceSetOffsetStore) ForceSetOffset(
 	return s.IncrValueStore.ForceSetOffset(ctx, tableID, colName, offset, txnOp)
 }
 
-func (s *blockingAllocateStore) blockNext() (<-chan struct{}, func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.block = true
-	s.started = make(chan struct{})
-	s.release = make(chan struct{})
-	var once sync.Once
-	return s.started, func() { once.Do(func() { close(s.release) }) }
-}
-
 func (s *blockingAllocateStore) Allocate(
 	ctx context.Context,
 	tableID uint64,
@@ -119,25 +156,24 @@ func (s *blockingAllocateStore) Allocate(
 	count int,
 	txnOp client.TxnOperator,
 ) (uint64, uint64, timestamp.Timestamp, error) {
-	s.mu.Lock()
-	block := s.block
-	started := s.started
-	release := s.release
-	if block {
-		s.block = false
-	}
-	s.mu.Unlock()
-	if block {
-		close(started)
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-		if err := context.Cause(ctx); err != nil {
-			return 0, 0, timestamp.Timestamp{}, err
-		}
+	if err := s.wait(ctx); err != nil {
+		return 0, 0, timestamp.Timestamp{}, err
 	}
 	return s.IncrValueStore.Allocate(ctx, tableID, col, count, txnOp)
+}
+
+func renameStoreColumn(store IncrValueStore,
+	ctx context.Context,
+	tableID uint64,
+	oldName, newName string,
+	colIndex int,
+	txnOp client.TxnOperator,
+) error {
+	renamer, ok := store.(autoColumnRenamer)
+	if !ok {
+		return moerr.NewNotSupported(ctx, "auto-increment store cannot reconcile column rename")
+	}
+	return renamer.RenameColumn(ctx, tableID, oldName, newName, colIndex, txnOp)
 }
 
 func (s *blockingAllocateStore) RenameColumn(
@@ -147,11 +183,7 @@ func (s *blockingAllocateStore) RenameColumn(
 	colIndex int,
 	txnOp client.TxnOperator,
 ) error {
-	renamer, ok := s.IncrValueStore.(autoColumnRenamer)
-	if !ok {
-		return moerr.NewNotSupported(ctx, "auto-increment store cannot reconcile column rename")
-	}
-	return renamer.RenameColumn(ctx, tableID, oldName, newName, colIndex, txnOp)
+	return renameStoreColumn(s.IncrValueStore, ctx, tableID, oldName, newName, colIndex, txnOp)
 }
 
 type countingAllocator struct {
@@ -233,37 +265,13 @@ func (a *countingAllocator) tableBusy(uint64) bool { return false }
 
 func (a *countingAllocator) close() {}
 
-func (s *blockingGetColumnsStore) blockNext() (<-chan struct{}, chan<- struct{}) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.block = true
-	s.started = make(chan struct{})
-	s.release = make(chan struct{})
-	return s.started, s.release
-}
-
 func (s *blockingGetColumnsStore) GetColumns(
 	ctx context.Context,
 	tableID uint64,
 	txnOp client.TxnOperator,
 ) ([]AutoColumn, error) {
-	s.mu.Lock()
-	block := s.block
-	started := s.started
-	release := s.release
-	if block {
-		s.block = false
-	}
-	s.mu.Unlock()
-	if block {
-		close(started)
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-		if err := context.Cause(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.wait(ctx); err != nil {
+		return nil, err
 	}
 	return s.IncrValueStore.GetColumns(ctx, tableID, txnOp)
 }
@@ -289,11 +297,7 @@ func (s *blockingGetColumnsStore) RenameColumn(
 	colIndex int,
 	txnOp client.TxnOperator,
 ) error {
-	renamer, ok := s.IncrValueStore.(autoColumnRenamer)
-	if !ok {
-		return moerr.NewNotSupported(ctx, "auto-increment store cannot reconcile column rename")
-	}
-	return renamer.RenameColumn(ctx, tableID, oldName, newName, colIndex, txnOp)
+	return renameStoreColumn(s.IncrValueStore, ctx, tableID, oldName, newName, colIndex, txnOp)
 }
 
 func (s *failingGetColumnsStore) failWith(err error) {
@@ -724,7 +728,7 @@ func TestForceSetOffset(t *testing.T) {
 func TestReloadAfterSetOffsetDropsStalePreAllocatedRange(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore()
@@ -757,7 +761,7 @@ func TestReloadAfterSetOffsetDropsStalePreAllocatedRange(t *testing.T) {
 func TestSetOffsetRollbackKeepsCommittedOffsetAndSafelyRebuildsCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -812,7 +816,7 @@ func TestSetOffsetRollbackKeepsCommittedOffsetAndSafelyRebuildsCache(t *testing.
 func TestSetOffsetTransactionUsesPendingOffsetForInsert(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -918,7 +922,7 @@ func TestDiscardOffsetResetRestoresCreatedTableCache(t *testing.T) {
 
 func TestSetOffsetWithoutInsertDoesNotReservePrivateRange(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1145,7 +1149,7 @@ func TestServiceCloseWaitsForAdmittedLazyBuilder(t *testing.T) {
 
 func TestPrivateOffsetResetBuildsOneCacheForConcurrentUsers(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1211,7 +1215,7 @@ func TestOffsetResetCacheRetiredOnTransactionClose(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(context.Background())
 				defer cancel()
 
 				store := NewMemStore().(*memStore)
@@ -1253,7 +1257,7 @@ func TestOffsetResetCacheRetiredOnTransactionClose(t *testing.T) {
 
 func TestDiscardOffsetResetRetiresPrivateCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1289,14 +1293,11 @@ func TestDiscardOffsetResetRetiresPrivateCache(t *testing.T) {
 }
 
 func TestReclaimPrivateOffsetConcurrentDiscard(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 100}).(*service)
 		defer s.Close()
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		const tableID, epoch = 10, 1
 		const persisted = uint64(599)
@@ -1399,7 +1400,7 @@ func TestDiscardOffsetResetRestoresSuccessfulStatement(t *testing.T) {
 			for _, action := range []string{"commit", "rollback", "service_close"} {
 				name := fmt.Sprintf("insert=%t/%s", insertAfterFirst, action)
 				t.Run(name, func(t *testing.T) {
-					ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+					ctx, cancel := serviceTestContext(t.Context())
 					defer cancel()
 					store := NewMemStore().(*memStore)
 					s := NewIncrService("", store, Config{CountPerAllocate: 100}).(*service)
@@ -1420,7 +1421,7 @@ func TestDiscardOffsetResetRestoresSuccessfulStatement(t *testing.T) {
 					s.mu.Unlock()
 					require.NotNil(t, first)
 					insert := func(op client.TxnOperator, epoch uint32) uint64 {
-						return reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
+						return requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
 					}
 					want := uint64(100)
 					if insertAfterFirst {
@@ -1491,7 +1492,7 @@ func TestDiscardOffsetResetRestoresSuccessfulStatement(t *testing.T) {
 
 func TestServiceCloseRetiresPrivateOffsetResetCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1523,7 +1524,7 @@ func TestPrivateResetGenerationsRetireExactlyOnce(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, action := range []string{"statement_commit", "failed_statement", "service_close"} {
 			t.Run(action, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				s := NewIncrService("", NewMemStore(), Config{}).(*service)
 				if action != "service_close" {
@@ -1568,7 +1569,7 @@ func TestPrivateResetGenerationsRetireExactlyOnce(t *testing.T) {
 
 func TestPrivateOffsetResetIsVisibleOnlyToOwningTransaction(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1626,7 +1627,7 @@ func TestPrivateOffsetResetIsVisibleOnlyToOwningTransaction(t *testing.T) {
 
 func TestFailedPrivateOffsetResetInstallRetiresCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1653,7 +1654,7 @@ func TestFailedPrivateOffsetResetInstallRetiresCache(t *testing.T) {
 func TestInsertValuesReplacesCacheOnAutoIncrementEpochChange(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore()
@@ -1687,7 +1688,7 @@ func TestInsertValuesReplacesCacheOnAutoIncrementEpochChange(t *testing.T) {
 func TestTwoServicesKeepStaleRangesAcrossTransactionalReset(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := NewMemStore().(*memStore)
@@ -1747,7 +1748,7 @@ func TestTwoServicesKeepStaleRangesAcrossTransactionalReset(t *testing.T) {
 func TestInsertValuesFailedEpochReplacementPreservesOldCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := &failingGetColumnsStore{IncrValueStore: NewMemStore()}
@@ -1811,34 +1812,31 @@ func TestInsertValuesRejectsOlderEpoch(t *testing.T) {
 }
 
 func TestInsertValuesRollbackDiscardsPrivateEpoch(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 		defer s.Close()
 		def := newTestTableDef(1)
 		require.NoError(t, store.Create(ctx, 0, def, nil))
-		require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, s, nil, 7, types.T_int64))
+		require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, s, nil, 7, types.T_int64))
 		original := s.getTableCache(0)
 
 		// Only an actual uncommitted reset belongs to the caller. Merely
 		// observing a newer catalog epoch in a DML txn is a public lookup.
-		alter, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		alter := newServiceTxn(t, ctx, tc)
 		defer alter.Rollback(ctx)
 		require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 8, alter), 0, def[0].ColName, 49, alter))
-		require.Equal(t, uint64(50), reviewInsertID[int64](t, ctx, s, alter, 8, types.T_int64))
+		require.Equal(t, uint64(50), requireInsertID[int64](t, ctx, s, alter, 8, types.T_int64))
 		require.Same(t, original, s.getTableCache(0))
 		require.NoError(t, alter.Rollback(ctx))
 		require.Same(t, original, s.getTableCache(0))
-		require.Equal(t, uint64(2), reviewInsertID[int64](t, ctx, s, nil, 7, types.T_int64))
+		require.Equal(t, uint64(2), requireInsertID[int64](t, ctx, s, nil, 7, types.T_int64))
 	})
 }
 
 func TestInsertValuesCommitKeepsTxnInstalledNewerEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		s := NewIncrService("", NewMemStore(), Config{CountPerAllocate: 10}).(*service)
 		defer s.Close()
@@ -1878,11 +1876,11 @@ func (store *blockingGetColumnsStore) startBlockedInsert(t *testing.T, ctx conte
 	case err := <-result:
 		t.Fatalf("InsertValues returned before GetColumns: %v", err)
 	case <-ctx.Done():
-		close(release)
+		release()
 		t.Fatal(ctx.Err())
 	}
 	return sync.OnceValue(func() error {
-		close(release)
+		release()
 		select {
 		case err := <-result:
 			return err
@@ -1894,7 +1892,7 @@ func (store *blockingGetColumnsStore) startBlockedInsert(t *testing.T, ctx conte
 
 func TestInsertValuesRejectsOlderBuilderFinishingAfterNewerEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		store := &blockingGetColumnsStore{IncrValueStore: NewMemStore()}
 		s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -1943,7 +1941,7 @@ func TestInsertValuesBuilderCannotReviveCacheAfterClose(t *testing.T) {
 
 func TestSetOffsetWaitsForQueuedOldAllocation(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		store := &blockingAllocateStore{IncrValueStore: NewMemStore()}
 		s := NewIncrService("", store, Config{CountPerAllocate: 2, LowCapacity: 1}).(*service)
@@ -1979,7 +1977,7 @@ func TestSetOffsetWaitsForQueuedOldAllocation(t *testing.T) {
 
 func TestGetLastAllocateTSUsesRequestedEpochCache(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 2, LowCapacity: 1}).(*service)
@@ -2002,7 +2000,7 @@ func TestGetLastAllocateTSUsesRequestedEpochCache(t *testing.T) {
 
 func TestCanceledSetOffsetDoesNotRunQueuedForceUpdate(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		mem := NewMemStore().(*memStore)
 		store := &blockingAllocateStore{IncrValueStore: mem}
@@ -2090,7 +2088,7 @@ func TestPreAllocateClearsStateWhenEnqueueFails(t *testing.T) {
 
 func testBlockedBuilderInvalidation(t *testing.T, closeService bool) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		store := &blockingGetColumnsStore{IncrValueStore: NewMemStore()}
 		s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -2192,7 +2190,7 @@ func TestMemStoreForceSetOffsetLowerThanCurrent(t *testing.T) {
 
 func TestMemStoreForceSetOffsetCreatesTransactionPrivateState(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 		store := NewMemStore().(*memStore)
 		def := newTestTableDef(1)
@@ -2226,6 +2224,26 @@ func TestMemStoreForceSetOffsetCreatesTransactionPrivateState(t *testing.T) {
 	})
 }
 
+func serviceTestContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(defines.AttachAccountId(parent, catalog.System_Account), 10*time.Second)
+}
+
+func newServiceTxn(t *testing.T, ctx context.Context, tc client.TxnClient) client.TxnOperator {
+	t.Helper()
+	op, err := tc.New(ctx, timestamp.Timestamp{})
+	require.NoError(t, err)
+	return op
+}
+
+func withServiceTxnClient(t *testing.T, fn func(context.Context, client.TxnClient)) {
+	t.Helper()
+	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
+		ctx, cancel := serviceTestContext(t.Context())
+		defer cancel()
+		fn(ctx, tc)
+	})
+}
+
 func runServiceTests(
 	t *testing.T,
 	n int,
@@ -2235,7 +2253,7 @@ func runServiceTests(
 		tc client.TxnClient,
 		ts rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		ss := make([]*service, 0, n)
@@ -2461,7 +2479,7 @@ func TestRenameColumnLazyPrivateTableCacheRepeatedRenameRollback(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(context.Background())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -2685,21 +2703,7 @@ func (s *delayedRenameStore) RenameColumn(
 // block and is preempted immediately before buildCommittedTableCache publishes.
 type postAllocateBlockingStore struct {
 	IncrValueStore
-
-	mu      sync.Mutex
-	block   bool
-	started chan struct{}
-	release chan struct{}
-}
-
-func (s *postAllocateBlockingStore) blockNext() (<-chan struct{}, func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.block = true
-	s.started = make(chan struct{})
-	s.release = make(chan struct{})
-	release := s.release
-	return s.started, sync.OnceFunc(func() { close(release) })
+	storeGate
 }
 
 func (s *postAllocateBlockingStore) Allocate(
@@ -2713,23 +2717,8 @@ func (s *postAllocateBlockingStore) Allocate(
 	if err != nil {
 		return from, to, ts, err
 	}
-	s.mu.Lock()
-	block := s.block
-	started := s.started
-	release := s.release
-	if block {
-		s.block = false
-	}
-	s.mu.Unlock()
-	if block {
-		close(started)
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-		if cause := context.Cause(ctx); cause != nil {
-			return 0, 0, timestamp.Timestamp{}, cause
-		}
+	if err := s.wait(ctx); err != nil {
+		return 0, 0, timestamp.Timestamp{}, err
 	}
 	return from, to, ts, nil
 }
@@ -2741,11 +2730,7 @@ func (s *postAllocateBlockingStore) RenameColumn(
 	colIndex int,
 	txnOp client.TxnOperator,
 ) error {
-	renamer, ok := s.IncrValueStore.(autoColumnRenamer)
-	if !ok {
-		return moerr.NewNotSupported(ctx, "auto-increment store cannot reconcile column rename")
-	}
-	return renamer.RenameColumn(ctx, tableID, oldName, newName, colIndex, txnOp)
+	return renameStoreColumn(s.IncrValueStore, ctx, tableID, oldName, newName, colIndex, txnOp)
 }
 
 func insertOneUint64(
@@ -2788,7 +2773,7 @@ func TestRenameClosePreservesSuccessorAutoIncrementReset(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &delayedRenameStore{IncrValueStore: NewMemStore()}
 				s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -2803,8 +2788,7 @@ func TestRenameClosePreservesSuccessorAutoIncrementReset(t *testing.T) {
 				require.Equal(t, uint64(1), v0)
 
 				// Txn A: RENAME id->id2 + INSERT at epoch=0, delayed before renameColumnClosed.
-				opA, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opA := newServiceTxn(t, ctx, tc)
 				defer opA.Rollback(ctx)
 				published, resume := store.delayTxn(opA)
 				defer resume()
@@ -2822,8 +2806,7 @@ func TestRenameClosePreservesSuccessorAutoIncrementReset(t *testing.T) {
 				}
 
 				// Txn B: successor AUTO_INCREMENT = 5000 (epoch=1) commits before Txn A closes.
-				opB, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opB := newServiceTxn(t, ctx, tc)
 				defer opB.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, opB), 30, "id2", 4999, opB))
 				if tt.successorInsert {
@@ -2878,7 +2861,7 @@ func TestRenameCloseDoesNotPoisonSuccessorRename(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &delayedRenameStore{IncrValueStore: NewMemStore()}
 				s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -2893,8 +2876,7 @@ func TestRenameCloseDoesNotPoisonSuccessorRename(t *testing.T) {
 				require.Equal(t, uint64(1), v0)
 
 				// Txn A: RENAME id->id2 + INSERT at epoch=0, delayed before renameColumnClosed.
-				opA, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opA := newServiceTxn(t, ctx, tc)
 				defer opA.Rollback(ctx)
 				published, resume := store.delayTxn(opA)
 				defer resume()
@@ -2912,8 +2894,7 @@ func TestRenameCloseDoesNotPoisonSuccessorRename(t *testing.T) {
 				}
 
 				// Txn B: successor RENAME id2->id3 (same epoch=0) commits and closes first.
-				opB, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opB := newServiceTxn(t, ctx, tc)
 				defer opB.Rollback(ctx)
 				require.NoError(t, s.RenameColumn(ctx, 31, "id2", "id3", 0, opB))
 				if tt.successorInsert {
@@ -2958,7 +2939,7 @@ func TestRenameCloseDoesNotPoisonSuccessorRename(t *testing.T) {
 func TestRenameCloseDoesNotJumpBackwardsAfterColdPostCommitInsert(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(t.Context())
 		defer cancel()
 		store := &delayedRenameStore{IncrValueStore: NewMemStore()}
 		s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -2969,8 +2950,7 @@ func TestRenameCloseDoesNotJumpBackwardsAfterColdPostCommitInsert(t *testing.T) 
 		require.Nil(t, s.getTableCache(32))
 
 		// Txn A: RENAME id->id2 + INSERT reserves [1, 1001), issues 1, holds [2, 1001).
-		opA, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		opA := newServiceTxn(t, ctx, tc)
 		defer opA.Rollback(ctx)
 		published, resume := store.delayTxn(opA)
 		defer resume()
@@ -3019,7 +2999,7 @@ func TestPeerRenameEpochRebuildsWarmCache(t *testing.T) {
 				name := fmt.Sprintf("concurrent_readers=%t/aba=%t", concurrentReaders, aba)
 				t.Run(name, func(t *testing.T) {
 					defer leaktest.AfterTest(t)()
-					ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+					ctx, cancel := serviceTestContext(t.Context())
 					defer cancel()
 					store := NewMemStore()
 					// Keep the initial range warm without an in-flight refill at rename.
@@ -3034,7 +3014,7 @@ func TestPeerRenameEpochRebuildsWarmCache(t *testing.T) {
 					require.NoError(t, store.Create(ctx, tableID, def, nil))
 
 					// CN2 retains its epoch-7 "id" cache; CN1 never calls Reload on it.
-					require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, cn2, nil, 7, types.T_int64))
+					require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, cn2, nil, 7, types.T_int64))
 					warm := cn2.getTableCache(tableID).(*tableCache)
 					require.NotNil(t, warm.getColumnCache("id"))
 					epoch := uint32(8)
@@ -3082,7 +3062,7 @@ func TestPeerRenameEpochRebuildsWarmCache(t *testing.T) {
 					// The successor epoch must abandon IDs 2 and 3, then consume the
 					// rebuilt range and refill against the renamed allocator row.
 					for id := uint64(4); id <= 7; id++ {
-						require.Equal(t, id, reviewInsertID[int64](t, ctx, cn2, nil, epoch, types.T_int64))
+						require.Equal(t, id, requireInsertID[int64](t, ctx, cn2, nil, epoch, types.T_int64))
 					}
 					next, err := cn2.CurrentValue(WithAutoIncrementEpoch(ctx, epoch, nil), tableID, target)
 					require.NoError(t, err)
@@ -3114,7 +3094,7 @@ func TestRenameCloseWithoutPrivateDoesNotRevertSuccessorRenameBack(t *testing.T)
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &delayedRenameStore{IncrValueStore: NewMemStore()}
 				s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -3129,8 +3109,7 @@ func TestRenameCloseWithoutPrivateDoesNotRevertSuccessorRenameBack(t *testing.T)
 				require.Equal(t, uint64(1), v0)
 
 				// Txn A: RENAME id->id2 ONLY (private == nil), delayed before renameColumnClosed.
-				opA, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opA := newServiceTxn(t, ctx, tc)
 				defer opA.Rollback(ctx)
 				published, resume := store.delayTxn(opA)
 				defer resume()
@@ -3145,8 +3124,7 @@ func TestRenameCloseWithoutPrivateDoesNotRevertSuccessorRenameBack(t *testing.T)
 				}
 
 				// Txn B: successor RENAME id2->id (and optional AUTO_INCREMENT reset to epoch=1).
-				opB, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opB := newServiceTxn(t, ctx, tc)
 				defer opB.Rollback(ctx)
 				require.NoError(t, s.RenameColumn(WithAutoIncrementEpoch(ctx, 0, opB), 33, "id2", "id", 0, opB))
 				if tt.bumpEpoch {
@@ -3201,7 +3179,7 @@ func TestAcquirePrivateRenameCacheDoesNotRepopulateAfterInstallPrivateReset(t *t
 			}
 			t.Run(name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				getColBlocker := &blockingGetColumnsStore{IncrValueStore: NewMemStore()}
 				allocBlocker := &blockingAllocateStore{IncrValueStore: getColBlocker}
@@ -3216,8 +3194,7 @@ func TestAcquirePrivateRenameCacheDoesNotRepopulateAfterInstallPrivateReset(t *t
 				require.NoError(t, err)
 				require.Equal(t, uint64(1), v0)
 
-				op1, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op1 := newServiceTxn(t, ctx, tc)
 				defer op1.Rollback(ctx)
 				require.NoError(t, s.RenameColumn(ctx, 34, "id", "id2", 0, op1))
 
@@ -3228,9 +3205,7 @@ func TestAcquirePrivateRenameCacheDoesNotRepopulateAfterInstallPrivateReset(t *t
 				if blockInAllocate {
 					started, unblock = allocBlocker.blockNext()
 				} else {
-					var release chan<- struct{}
-					started, release = getColBlocker.blockNext()
-					unblock = sync.OnceFunc(func() { close(release) })
+					started, unblock = getColBlocker.blockNext()
 				}
 				defer unblock()
 
@@ -3768,7 +3743,7 @@ func TestRenameCloseMultiCNStaleBaseCacheDoesNotPoisonEpoch1Cache(t *testing.T) 
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				cn1 := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -3788,16 +3763,14 @@ func TestRenameCloseMultiCNStaleBaseCacheDoesNotPoisonEpoch1Cache(t *testing.T) 
 				require.Equal(t, uint32(0), cn1.getTableCache(35).epoch())
 
 				// cn2 resets AUTO_INCREMENT = 5000 (epoch 1); cn1 still holds stale baseCache(epoch=0).
-				opReset, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opReset := newServiceTxn(t, ctx, tc)
 				defer opReset.Rollback(ctx)
 				require.NoError(t, cn2.SetOffset(WithAutoIncrementEpoch(ctx, 1, opReset), 35, "id", 4999, opReset))
 				require.NoError(t, opReset.Commit(ctx))
 				require.Equal(t, uint32(0), cn1.getTableCache(35).epoch())
 
 				// cn1 executes RENAME COLUMN id -> id2 at catalog epoch 1 while baseCache is still epoch 0.
-				opA, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opA := newServiceTxn(t, ctx, tc)
 				defer opA.Rollback(ctx)
 				renameCtx := ctx
 				if tt.explicitEpoch {
@@ -3854,7 +3827,7 @@ func TestRenameCloseSingleCNDelayedResetPredecessorDoesNotPoisonEpoch1Cache(t *t
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &delayedRenameStore{IncrValueStore: NewMemStore()}
 				s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -3875,8 +3848,7 @@ func TestRenameCloseSingleCNDelayedResetPredecessorDoesNotPoisonEpoch1Cache(t *t
 				}
 
 				// Predecessor Txn 0: epoch=1 reset + INSERT commits to store, delaying before privateResetClosed.
-				opReset, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opReset := newServiceTxn(t, ctx, tc)
 				defer opReset.Rollback(ctx)
 				publishedReset, resumeReset := store.delayTxn(opReset)
 				defer resumeReset()
@@ -3894,8 +3866,7 @@ func TestRenameCloseSingleCNDelayedResetPredecessorDoesNotPoisonEpoch1Cache(t *t
 				}
 
 				// Txn A: epoch=1 RENAME COLUMN id -> id2 starts while baseCache is still warm c0(epoch=0) or cold nil.
-				opRename, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				opRename := newServiceTxn(t, ctx, tc)
 				defer opRename.Rollback(ctx)
 				renameCtx := ctx
 				if tt.explicitEpoch {
@@ -3936,7 +3907,7 @@ func TestRenameCloseSingleCNDelayedResetPredecessorDoesNotPoisonEpoch1Cache(t *t
 func TestRenameCloseSubsequentCallAdvancesExplicitEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(t.Context())
 		defer cancel()
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 1000}).(*service)
@@ -3950,8 +3921,7 @@ func TestRenameCloseSubsequentCallAdvancesExplicitEpoch(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint64(1), v0)
 
-		opA, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		opA := newServiceTxn(t, ctx, tc)
 		defer opA.Rollback(ctx)
 		require.NoError(t, s.RenameColumn(WithAutoIncrementEpoch(ctx, 0, opA), 39, "id", "id2", 0, opA))
 		// A later RenameColumn in the same txn with a higher explicit epoch must advance state.epoch.
@@ -3979,7 +3949,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		t.Run("reload_gen_mismatch", func(t *testing.T) {
 			defer leaktest.AfterTest(t)()
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			postAlloc := &postAllocateBlockingStore{IncrValueStore: NewMemStore()}
 			s := NewIncrService("", postAlloc, Config{CountPerAllocate: 1000}).(*service)
@@ -3994,8 +3964,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 			require.Equal(t, uint64(1), v0)
 
 			// Txn A stages RENAME id->id2 at generation 0.
-			opA, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			opA := newServiceTxn(t, ctx, tc)
 			defer opA.Rollback(ctx)
 			require.NoError(t, s.RenameColumn(WithAutoIncrementEpoch(ctx, 0, opA), 37, "id", "id2", 0, opA))
 
@@ -4044,7 +4013,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 
 		t.Run("sequential_rename_delayed_close_gen_mismatch", func(t *testing.T) {
 			defer leaktest.AfterTest(t)()
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			postAlloc := &postAllocateBlockingStore{IncrValueStore: NewMemStore()}
 			store := &delayedRenameStore{IncrValueStore: postAlloc}
@@ -4056,8 +4025,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 			require.Nil(t, s.getTableCache(38))
 
 			// Txn 1: RENAME a->b commits to store at generation 0, delaying before renameColumnClosed.
-			op1, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			op1 := newServiceTxn(t, ctx, tc)
 			defer op1.Rollback(ctx)
 			published1, resume1 := store.delayTxn(op1)
 			defer resume1()
@@ -4072,8 +4040,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 			}
 
 			// Txn 2 starts RENAME b->c while generation is still 0 (before Txn 1 closes).
-			op2, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			op2 := newServiceTxn(t, ctx, tc)
 			defer op2.Rollback(ctx)
 			require.NoError(t, s.RenameColumn(WithAutoIncrementEpoch(ctx, 0, op2), 38, "b", "c", 0, op2))
 
@@ -4101,7 +4068,7 @@ func TestRenameCloseGenMismatchFencesInFlightPreCommitColdBuild(t *testing.T) {
 			require.NoError(t, op2.Commit(ctx))
 
 			resumeCold()
-			err = <-coldErr
+			err := <-coldErr
 			require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 			require.Nil(t, s.getTableCache(38), "paused pre-commit 'b' cold build must not poison s.mu.tables[38]")
 
@@ -4161,11 +4128,10 @@ func TestSetOffsetsMultiColumnLaterFailureRollsBackEarlierColumn(t *testing.T) {
 		}
 		require.NoError(t, base.Create(ctx, 30, cols, nil))
 
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 
-		err = s.SetOffsets(ctx, 30, []AutoColumnOffset{
+		err := s.SetOffsets(ctx, 30, []AutoColumnOffset{
 			{ColName: "a", Offset: 500},
 			{ColName: "b", Offset: 600},
 		}, op)
@@ -4229,8 +4195,7 @@ func TestWaitForCreatorBlockedReadJoinedByCloseAndPreservesTimeoutCause(t *testi
 			s := NewIncrService("", store, Config{}).(*service)
 			defer s.Close()
 
-			op, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			op := newServiceTxn(t, ctx, tc)
 			defer op.Rollback(ctx)
 			require.NoError(t, s.Create(ctx, 31, []AutoColumn{{TableID: 31, ColName: "id", Step: 1}}, op))
 
@@ -4250,7 +4215,7 @@ func TestWaitForCreatorBlockedReadJoinedByCloseAndPreservesTimeoutCause(t *testi
 				select {
 				case <-closed:
 				default:
-					close(release)
+					release()
 					<-closed
 				}
 			}()
@@ -4261,7 +4226,7 @@ func TestWaitForCreatorBlockedReadJoinedByCloseAndPreservesTimeoutCause(t *testi
 			}
 			require.True(t, store.storeClosed.Load())
 			require.False(t, store.closedWhile.Load(), "store.Close ran while waitForCreator GetColumns was still active")
-			err = <-done
+			err := <-done
 			require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 		})
 	})
@@ -4273,13 +4238,12 @@ func TestWaitForCreatorBlockedReadJoinedByCloseAndPreservesTimeoutCause(t *testi
 			s := NewIncrService("", store, Config{}).(*service)
 			defer s.Close()
 
-			op, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			op := newServiceTxn(t, ctx, tc)
 			defer op.Rollback(ctx)
 			require.NoError(t, s.Create(ctx, 32, []AutoColumn{{TableID: 32, ColName: "id", Step: 1}}, op))
 
 			started, release := store.blockNext()
-			defer close(release)
+			defer release()
 			callCtx, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			go func() {
@@ -4356,8 +4320,7 @@ func TestPrivateAllocationBypassesBlockedPublicWorker(t *testing.T) {
 		ctx := defines.AttachAccountId(t.Context(), catalog.System_Account)
 		base := NewMemStore()
 		store := &blockingAllocateStore{IncrValueStore: base}
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		cols := []AutoColumn{{TableID: 9, ColName: "id", ColIndex: 0, Step: 1}}
 		require.NoError(t, base.Create(ctx, 9, cols, nil))
@@ -4377,7 +4340,7 @@ func TestPrivateAllocationBypassesBlockedPublicWorker(t *testing.T) {
 			privateDone <- e
 		}()
 		select {
-		case err = <-privateDone:
+		case err := <-privateDone:
 			require.NoError(t, err)
 		case <-time.After(time.Second):
 			t.Fatal("private allocation remained behind public worker")
@@ -4486,7 +4449,7 @@ func (s *ownershipStore) GetColumns(ctx context.Context, tableID uint64, _ clien
 func TestResetResolvesFakePKOwnershipFromReplacementTable(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		defer leaktest.AfterTest(t)()
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(context.Background(), catalog.System_Account), 10*time.Second)
+		ctx, cancel := serviceTestContext(context.Background())
 		defer cancel()
 
 		store := &ownershipStore{IncrValueStore: NewMemStore(), hidden: map[uint64]bool{5: true}}
@@ -4643,7 +4606,7 @@ func TestServiceCurrentValue(t *testing.T) {
 }
 
 func TestServiceConcurrentColdCurrentValue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+	ctx, cancel := serviceTestContext(t.Context())
 	defer cancel()
 	mem := NewMemStore()
 	store := &blockingAllocateStore{IncrValueStore: mem}
@@ -4757,7 +4720,7 @@ func TestServiceEpochlessColdReaderSupersededByInsert(t *testing.T) {
 		"reload", "delete", "close", "explicit-zero", "stale-epoch",
 	} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			mem := NewMemStore()
 			failing := &failingGetColumnsStore{IncrValueStore: mem}
@@ -4843,7 +4806,7 @@ func TestServiceEpochlessColdReaderSupersededByInsert(t *testing.T) {
 				})
 				await(winnerStarted)
 				checkOffset(100)
-				close(release)
+				release()
 				// The reader must relinquish its build before the winner exits.
 				require.Eventually(t, func() bool {
 					s.mu.Lock()
@@ -4861,7 +4824,7 @@ func TestServiceEpochlessColdReaderSupersededByInsert(t *testing.T) {
 				}
 				// The epochless metadata reader remains admitted even after
 				// the last allocation caller leaves.
-				close(winnerRelease)
+				winnerRelease()
 			default:
 				ids, err := insert(ctx)
 				require.NoError(t, err)
@@ -4898,7 +4861,7 @@ func TestServiceEpochlessColdReaderSupersededByInsert(t *testing.T) {
 				}
 			}
 			if mode != "winner-canceled" {
-				close(release)
+				release()
 			}
 			select {
 			case got := <-reader:
@@ -4947,7 +4910,7 @@ func TestServiceEpochlessColdReaderSupersededByInsert(t *testing.T) {
 func TestServiceColdBuildWaiterInvalidation(t *testing.T) {
 	for _, mode := range []string{"reload", "close", "cancel leader"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			mem := NewMemStore()
 			store := &blockingGetColumnsStore{IncrValueStore: mem}
@@ -5006,7 +4969,7 @@ func TestServiceColdBuildWaiterInvalidation(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("follower did not wake after build invalidation or cancellation")
 			}
-			close(release)
+			release()
 			select {
 			case err := <-leader:
 				if mode == "cancel leader" {
@@ -5716,9 +5679,7 @@ func (op *pausePrivateTxnIdentity) Txn() txn.TxnMeta {
 func TestPrivateMemStoreCanceledWriteRollback(t *testing.T) {
 	for _, mode := range []string{"mixed", "manual"} {
 		t.Run(mode, func(t *testing.T) {
-			client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-				defer cancel()
+			withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 				store := &blockingAllocateStore{IncrValueStore: NewMemStore()}
 				s := NewIncrService("", store, Config{}).(*service)
 				defer s.Close()
@@ -5841,9 +5802,7 @@ func TestMemStoreDeleteRetiresPrivateCounter(t *testing.T) {
 // A first private offset write and physical retirement must leave neither
 // a resurrectable counter nor an empty transaction map before ClosedEvent.
 func TestMemStoreConcurrentFirstOffsetAndDelete(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		// The callback is registered and the first map is already
 		// observable when prepareTxnMap returns. It must contain the
 		// cloned table even before the offset mutation starts.
@@ -5903,7 +5862,7 @@ func TestMemStoreConcurrentFirstOffsetAndDelete(t *testing.T) {
 	})
 }
 
-func reviewInsertID[T int8 | int64](t *testing.T, ctx context.Context, s *service, op client.TxnOperator, epoch uint32, typ types.T) uint64 {
+func requireInsertID[T int8 | int64](t *testing.T, ctx context.Context, s *service, op client.TxnOperator, epoch uint32, typ types.T) uint64 {
 	t.Helper()
 	id, err := insertOneAutoValue[T](ctx, s, op, epoch, typ)
 	require.NoError(t, err)
@@ -5928,10 +5887,8 @@ func insertOneAutoValue[T int8 | int64](ctx context.Context, s *service, op clie
 	return id.Last, err
 }
 
-func TestReviewAutoIncrementMetadata(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+func TestAutoIncrementMetadata(t *testing.T) {
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := NewMemStore()
 		warm := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 		defer warm.Close()
@@ -5939,9 +5896,8 @@ func TestReviewAutoIncrementMetadata(t *testing.T) {
 		defer cold.Close()
 		def := newTestTableDef(1)
 		require.NoError(t, store.Create(ctx, 0, def, nil))
-		require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, warm, nil, 0, types.T_int64))
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, warm, nil, 0, types.T_int64))
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		require.NoError(t, cold.SetOffset(ctx, 0, def[0].ColName, 499, op))
 		v, err := cold.CurrentValue(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName)
@@ -5954,57 +5910,50 @@ func TestReviewAutoIncrementMetadata(t *testing.T) {
 			require.Equal(t, uint64(500), v)
 		}
 		require.Nil(t, cold.getTableCache(0))
-		require.Equal(t, uint64(500), reviewInsertID[int64](t, ctx, cold, nil, 1, types.T_int64))
+		require.Equal(t, uint64(500), requireInsertID[int64](t, ctx, cold, nil, 1, types.T_int64))
 		v, err = cold.CurrentValue(WithAutoIncrementEpoch(ctx, 1, nil), 0, def[0].ColName)
 		require.NoError(t, err)
 		require.Equal(t, uint64(501), v)
 	})
 }
 
-func TestReviewTinyIntRollback(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+func TestTinyIntRollback(t *testing.T) {
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 		defer s.Close()
 		def := newTestTableDef(1)
 		require.NoError(t, store.Create(ctx, 0, def, nil))
-		require.Equal(t, uint64(1), reviewInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
+		require.Equal(t, uint64(1), requireInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
 		original := s.getTableCache(0)
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		require.NoError(t, s.SetOffset(ctx, 0, def[0].ColName, 49, op))
 		require.NoError(t, op.Rollback(ctx))
 		require.Same(t, original, s.getTableCache(0))
-		require.Equal(t, uint64(2), reviewInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
-		op, err = tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		require.Equal(t, uint64(2), requireInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
+		op = newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		require.NoError(t, s.SetOffset(ctx, 0, def[0].ColName, 49, op))
 		require.NoError(t, op.Commit(ctx))
 		require.Nil(t, s.getTableCache(0))
-		require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+		require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 	})
 }
 
-func TestReviewCreatorResetEpoch(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+func TestCreatorResetEpoch(t *testing.T) {
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := NewMemStore()
 		s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 		defer s.Close()
 		def := newTestTableDef(1)
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		require.NoError(t, s.Create(ctx, 0, def, op))
 		require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName, 499, op))
-		_, err = s.CurrentValue(WithAutoIncrementEpoch(ctx, 1, nil), 0, def[0].ColName)
+		_, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, 1, nil), 0, def[0].ColName)
 		require.True(t, moerr.IsMoErrCode(err, moerr.ErrNoSuchTable))
-		require.Equal(t, uint64(500), reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64))
+		require.Equal(t, uint64(500), requireInsertID[int64](t, ctx, s, op, 1, types.T_int64))
 		require.NoError(t, op.Commit(ctx))
 		require.Equal(t, uint32(1), s.getTableCache(0).epoch())
 
@@ -6015,7 +5964,7 @@ func TestReviewCreatorResetEpoch(t *testing.T) {
 		require.Greater(t, cols[0].Offset, uint64(500))
 		require.Equal(t, cols[0].Offset, AlterCopyOffset(s, 0, 0, 0, cols[0].Offset, nil))
 		require.Equal(t, uint64(500), AlterCopyOffset(s, 0, 1, 0, cols[0].Offset, nil))
-		require.Equal(t, uint64(501), reviewInsertID[int64](t, ctx, s, nil, 1, types.T_int64))
+		require.Equal(t, uint64(501), requireInsertID[int64](t, ctx, s, nil, 1, types.T_int64))
 	})
 }
 
@@ -6031,20 +5980,19 @@ func TestResetAfterTransactionalAlter(t *testing.T) {
 			{"explicit truncate", true, false, 1},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 				defer s.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName, 499, op))
 				if tt.insert {
-					require.Equal(t, uint64(500), reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64))
+					require.Equal(t, uint64(500), requireInsertID[int64](t, ctx, s, op, 1, types.T_int64))
 				}
 				require.NoError(t, s.Reset(ctx, 0, 1, tt.keep, op))
 				if !tt.insert {
@@ -6112,7 +6060,7 @@ func TestResetClosePreservesSuccessorEpoch(t *testing.T) {
 			{"stale builder", 0, true, false},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				blocker := &blockingGetColumnsStore{IncrValueStore: NewMemStore()}
 				store := &delayedResetStore{IncrValueStore: blocker, published: make(chan struct{}), resume: make(chan struct{})}
@@ -6120,13 +6068,12 @@ func TestResetClosePreservesSuccessorEpoch(t *testing.T) {
 				defer s.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				require.Equal(t, uint64(1), reviewInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				require.Equal(t, uint64(1), requireInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName, 49, op))
 				if tt.private {
-					require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, op, 1, types.T_int8))
+					require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, op, 1, types.T_int8))
 				}
 				resume := sync.OnceFunc(func() { close(store.resume) })
 				defer resume()
@@ -6167,7 +6114,7 @@ func TestResetClosePreservesSuccessorEpoch(t *testing.T) {
 					got := <-value
 					require.NoError(t, got.err)
 					require.Equal(t, uint64(51), got.value)
-					require.Equal(t, uint64(51), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+					require.Equal(t, uint64(51), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 					cols, err := store.GetColumns(ctx, 0, nil)
 					require.NoError(t, err)
 					require.Equal(t, uint64(10049), cols[0].Offset)
@@ -6182,8 +6129,7 @@ func TestResetClosePreservesSuccessorEpoch(t *testing.T) {
 				}
 				if tt.block {
 					require.NoError(t, s.Reload(ctx, 0))
-					started, release := blocker.blockNext()
-					unblock := sync.OnceFunc(func() { close(release) })
+					started, unblock := blocker.blockNext()
 					defer unblock()
 					done := make(chan error, 1)
 					go func() {
@@ -6201,22 +6147,22 @@ func TestResetClosePreservesSuccessorEpoch(t *testing.T) {
 					resume()
 					require.NoError(t, <-committed)
 					unblock()
-					err = <-done
+					err := <-done
 					if tt.epoch == 0 {
 						require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 					} else {
 						require.NoError(t, err)
 					}
-					require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+					require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 					return
 				}
 
-				require.Equal(t, first, reviewInsertID[int8](t, ctx, s, nil, tt.epoch, types.T_int8))
+				require.Equal(t, first, requireInsertID[int8](t, ctx, s, nil, tt.epoch, types.T_int8))
 				successor := s.getTableCache(0)
 				resume()
 				require.NoError(t, <-committed)
 				require.Same(t, successor, s.getTableCache(0))
-				require.Equal(t, first+1, reviewInsertID[int8](t, ctx, s, nil, tt.epoch, types.T_int8))
+				require.Equal(t, first+1, requireInsertID[int8](t, ctx, s, nil, tt.epoch, types.T_int8))
 			})
 		}
 	})
@@ -6233,7 +6179,7 @@ func TestDeleteAfterPeerAlter(t *testing.T) {
 			{"peer reset", 1, 500},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				a := NewIncrService("", store, Config{}).(*service)
@@ -6242,10 +6188,9 @@ func TestDeleteAfterPeerAlter(t *testing.T) {
 				defer b.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, a, nil, 0, types.T_int64))
+				require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, a, nil, 0, types.T_int64))
 				if tt.epoch != 0 {
-					alter, err := tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					alter := newServiceTxn(t, ctx, tc)
 					defer alter.Rollback(ctx)
 					require.NoError(t, b.SetOffset(WithAutoIncrementEpoch(ctx, tt.epoch, alter), 0, def[0].ColName, 499, alter))
 					require.NoError(t, alter.Commit(ctx))
@@ -6254,8 +6199,7 @@ func TestDeleteAfterPeerAlter(t *testing.T) {
 				next, err := a.CurrentValue(ctx, 0, def[0].ColName)
 				require.NoError(t, err)
 				require.Equal(t, uint64(2), next)
-				del, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				del := newServiceTxn(t, ctx, tc)
 				defer del.Rollback(ctx)
 				require.NoError(t, a.Reset(WithAutoIncrementEpoch(ctx, tt.epoch, del), 0, 1, true, del))
 				require.NoError(t, del.Commit(ctx))
@@ -6281,7 +6225,7 @@ func TestReservationAcrossEpochChange(t *testing.T) {
 			{"successor during late rollback", 1},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &blockingAllocateStore{IncrValueStore: NewMemStore()}
 				a := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
@@ -6290,14 +6234,12 @@ func TestReservationAcrossEpochChange(t *testing.T) {
 				defer peer.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				alter, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				alter := newServiceTxn(t, ctx, tc)
 				defer alter.Rollback(ctx)
-				old, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				old := newServiceTxn(t, ctx, tc)
 				defer old.Rollback(ctx)
 				if tt.buildEpoch == 1 {
-					require.Equal(t, uint64(1), reviewInsertID[int8](t, ctx, a, old, 0, types.T_int8))
+					require.Equal(t, uint64(1), requireInsertID[int8](t, ctx, a, old, 0, types.T_int8))
 				}
 				require.NoError(t, peer.SetOffset(WithAutoIncrementEpoch(ctx, 1, alter), 0, def[0].ColName, 49, alter))
 				if tt.buildEpoch == 1 {
@@ -6328,7 +6270,7 @@ func TestReservationAcrossEpochChange(t *testing.T) {
 					require.Same(t, original, a.getTableCache(0), "public range survives DML rollback")
 				}
 				release()
-				err = <-done
+				err := <-done
 				cols, readErr := store.GetColumns(ctx, 0, nil)
 				require.NoError(t, readErr)
 				if tt.buildEpoch == 0 {
@@ -6338,8 +6280,8 @@ func TestReservationAcrossEpochChange(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, uint64(10049), cols[0].Offset)
 				}
-				require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, a, nil, 1, types.T_int8))
-				require.Equal(t, uint64(51), reviewInsertID[int8](t, ctx, a, nil, 1, types.T_int8))
+				require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, a, nil, 1, types.T_int8))
+				require.Equal(t, uint64(51), requireInsertID[int8](t, ctx, a, nil, 1, types.T_int8))
 			})
 		}
 	})
@@ -6348,16 +6290,13 @@ func TestReservationAcrossEpochChange(t *testing.T) {
 // Both inserts see the newly committed epoch before a public cache exists.
 // Hold the first reservation until the second insert has reached its wait.
 func TestColdEpochSharesTinyIntReservation(t *testing.T) {
-	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
-		ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
-		defer cancel()
+	withServiceTxnClient(t, func(ctx context.Context, tc client.TxnClient) {
 		store := &blockingAllocateStore{IncrValueStore: NewMemStore()}
 		s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 		defer s.Close()
 		def := newTestTableDef(1)
 		require.NoError(t, store.Create(ctx, 0, def, nil))
-		alter, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		alter := newServiceTxn(t, ctx, tc)
 		defer alter.Rollback(ctx)
 		require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, alter), 0, def[0].ColName, 49, alter))
 		require.NoError(t, alter.Commit(ctx))
@@ -6415,25 +6354,23 @@ func TestTinyIntReservationAtTransactionClose(t *testing.T) {
 			{"private ALTER and INSERT rollback", true, true, 2},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 				defer s.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				require.Equal(t, uint64(1), reviewInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				require.Equal(t, uint64(1), requireInsertID[int8](t, ctx, s, nil, 0, types.T_int8))
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName, 49, op))
 				if !tt.private {
 					require.NoError(t, op.Commit(ctx))
-					op, err = tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					op = newServiceTxn(t, ctx, tc)
 					defer op.Rollback(ctx)
 				}
-				require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, op, 1, types.T_int8))
+				require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, op, 1, types.T_int8))
 				if tt.rollback {
 					require.NoError(t, op.Rollback(ctx))
 				} else {
@@ -6446,7 +6383,7 @@ func TestTinyIntReservationAtTransactionClose(t *testing.T) {
 				next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, epoch, nil), 0, def[0].ColName)
 				require.NoError(t, err)
 				require.Equal(t, tt.want, next)
-				require.Equal(t, tt.want, reviewInsertID[int8](t, ctx, s, nil, epoch, types.T_int8))
+				require.Equal(t, tt.want, requireInsertID[int8](t, ctx, s, nil, epoch, types.T_int8))
 				public := s.getTableCache(0).(*tableCache)
 				require.Nil(t, public.getTxn())
 				require.Equal(t, epoch, public.epoch())
@@ -6475,7 +6412,7 @@ func TestColdEpochWaiterLifecycle(t *testing.T) {
 			name += "/" + test.phase
 		}
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			base := &failingGetColumnsStore{IncrValueStore: NewMemStore()}
 			columns := &blockingGetColumnsStore{IncrValueStore: base}
@@ -6500,9 +6437,7 @@ func TestColdEpochWaiterLifecycle(t *testing.T) {
 			var started <-chan struct{}
 			var release func()
 			if test.phase == "" {
-				var gate chan<- struct{}
-				started, gate = columns.blockNext()
-				release = sync.OnceFunc(func() { close(gate) })
+				started, release = columns.blockNext()
 			} else {
 				started, release = store.blockNext()
 			}
@@ -6588,7 +6523,7 @@ func TestColdEpochWaiterLifecycle(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, uint64(1), next)
 				} else {
-					require.Equal(t, uint64(1), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+					require.Equal(t, uint64(1), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 				}
 			}
 			s.mu.Lock()
@@ -6603,18 +6538,17 @@ func TestPrivateReservationReleasesWaiters(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, action := range []string{"rollback", "discard", "replace", "close"} {
 			t.Run(action, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
 				defer s.Close()
 				def := newTestTableDef(1)
 				require.NoError(t, store.Create(ctx, 0, def, nil))
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, def[0].ColName, 49, op))
-				require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, op, 1, types.T_int8))
+				require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, op, 1, types.T_int8))
 
 				// Simulate a reader joining a publication that will be withdrawn.
 				done := waitForEpochPublication(t, ctx, s, def[0].ColName)
@@ -6625,13 +6559,13 @@ func TestPrivateReservationReleasesWaiters(t *testing.T) {
 					require.NoError(t, s.DiscardOffsetReset(ctx, 0, op))
 				case "replace":
 					require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 2, op), 0, def[0].ColName, 69, op))
-					require.Equal(t, uint64(70), reviewInsertID[int8](t, ctx, s, op, 2, types.T_int8))
+					require.Equal(t, uint64(70), requireInsertID[int8](t, ctx, s, op, 2, types.T_int8))
 					require.NoError(t, op.Commit(ctx))
-					require.Equal(t, uint64(71), reviewInsertID[int8](t, ctx, s, nil, 2, types.T_int8))
+					require.Equal(t, uint64(71), requireInsertID[int8](t, ctx, s, nil, 2, types.T_int8))
 				case "close":
 					s.Close()
 				}
-				err = <-done
+				err := <-done
 				require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 				s.mu.Lock()
 				active, generations := len(s.mu.coldBuilds), len(s.mu.generationBuilds)
@@ -6681,7 +6615,7 @@ func (s *delayedReservationStore) Allocate(ctx context.Context, tableID uint64, 
 }
 
 func TestColdReservationSurvivesLeaderCancellation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+	ctx, cancel := serviceTestContext(t.Context())
 	defer cancel()
 	store := &delayedReservationStore{IncrValueStore: NewMemStore(), reserved: make(chan struct{}), resume: make(chan struct{})}
 	s := NewIncrService("", store, Config{CountPerAllocate: 10000}).(*service)
@@ -6713,8 +6647,8 @@ func TestColdReservationSurvivesLeaderCancellation(t *testing.T) {
 	}
 	release()
 	require.NoError(t, <-waiter)
-	require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
-	require.Equal(t, uint64(51), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+	require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+	require.Equal(t, uint64(51), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 }
 
 type manualIDSQLStore struct {
@@ -6727,7 +6661,7 @@ func (s *manualIDSQLStore) UpdateMinValue(ctx context.Context, tableID uint64, c
 }
 
 func TestUpdateMinValueRejectsStaleEpoch(t *testing.T) {
-	ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+	ctx, cancel := serviceTestContext(t.Context())
 	defer cancel()
 	ctrl := gomock.NewController(t)
 	exec := mock_executor.NewMockSQLExecutor(ctrl)
@@ -6743,7 +6677,7 @@ func TestUpdateMinValueRejectsStaleEpoch(t *testing.T) {
 	defer release()
 	cols := newTestTableDef(1)
 	require.NoError(t, store.Create(ctx, 0, cols, nil))
-	require.EqualValues(t, 1, reviewInsertID[int64](t, ctx, a, nil, 0, types.T_int64))
+	require.EqualValues(t, 1, requireInsertID[int64](t, ctx, a, nil, 0, types.T_int64))
 	require.EqualValues(t, 0, a.getTableCache(0).epoch())
 
 	exec.EXPECT().ExecTxn(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
@@ -6760,8 +6694,7 @@ func TestUpdateMinValueRejectsStaleEpoch(t *testing.T) {
 	readEpoch := executor.NewMemResult([]types.Type{types.T_varchar.ToType()}, mp)
 	readEpoch.NewBatchWithRowCount(1)
 	require.NoError(t, executor.AppendBytesRows(readEpoch, 0, [][]byte{api.MustMarshalTblExtra(&api.SchemaExtra{AutoIncrEpoch: 1})}))
-	locked, lockedMP := newOffsetStepResult(t, [][]uint64{{5}}, [][]uint64{{1}})
-	defer mpool.DeleteMPool(lockedMP)
+	locked := newOffsetStepResult(t, [][]uint64{{5}}, [][]uint64{{1}})
 	gomock.InOrder(
 		sqlTxn.EXPECT().Txn().Return(&testTxnOperator{}),
 		sqlTxn.EXPECT().Exec("select offset, step from mo_increment_columns where table_id = 0 and col_name = 'auto_0' for update", gomock.Any()).Return(locked, nil),
@@ -6816,7 +6749,7 @@ func (s *failHiddenKeyStore) Allocate(ctx context.Context, id uint64, col string
 }
 
 func TestColdReservationSurvivesHiddenKeyFailure(t *testing.T) {
-	ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+	ctx, cancel := serviceTestContext(t.Context())
 	defer cancel()
 	failure := errors.New("hidden key allocation failed")
 	store := &failHiddenKeyStore{IncrValueStore: NewMemStore(), failure: failure}
@@ -6883,7 +6816,7 @@ func TestCurrentValueMissInterruptedByClose(t *testing.T) {
 			close(closed)
 		}()
 		defer func() {
-			close(release)
+			release()
 			<-closed
 		}()
 		// Let the stopper's polling timers run on the fake clock.
@@ -6901,7 +6834,7 @@ func TestCurrentValueRechecksColdReservation(t *testing.T) {
 	for _, scenario := range []string{"installed", "pending", "newer epoch", "reload"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &blockingGetColumnsStore{IncrValueStore: NewMemStore()}
 				reservation := &delayedReservationStore{IncrValueStore: store, reserved: make(chan struct{}), resume: make(chan struct{})}
@@ -6910,8 +6843,7 @@ func TestCurrentValueRechecksColdReservation(t *testing.T) {
 				resume := sync.OnceFunc(func() { close(reservation.resume) })
 				defer resume()
 				require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1, Offset: 49}}, nil))
-				started, gate := store.blockNext()
-				release := sync.OnceFunc(func() { close(gate) })
+				started, release := store.blockNext()
 				defer release()
 				type result struct {
 					value uint64
@@ -6927,7 +6859,7 @@ func TestCurrentValueRechecksColdReservation(t *testing.T) {
 				switch scenario {
 				case "installed":
 					resume()
-					require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+					require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 				case "pending":
 					// Storage has advanced, but publication is still in progress.
 					reserved := make(chan error, 1)
@@ -6944,7 +6876,7 @@ func TestCurrentValueRechecksColdReservation(t *testing.T) {
 					want = 50
 				case "newer epoch":
 					resume()
-					require.Equal(t, uint64(50), reviewInsertID[int8](t, ctx, s, nil, 2, types.T_int8))
+					require.Equal(t, uint64(50), requireInsertID[int8](t, ctx, s, nil, 2, types.T_int8))
 				case "reload":
 					require.NoError(t, s.Reload(ctx, 0))
 				}
@@ -6956,33 +6888,32 @@ func TestCurrentValueRechecksColdReservation(t *testing.T) {
 				}
 				require.NoError(t, got.err)
 				require.Equal(t, want, got.value)
-				require.Equal(t, want, reviewInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
+				require.Equal(t, want, requireInsertID[int8](t, ctx, s, nil, 1, types.T_int8))
 			})
 		})
 	}
 }
 
-func TestR2LegacyResetRename(t *testing.T) {
+func TestLegacyResetRename(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, commit := range []bool{false, true} {
 			t.Run(fmt.Sprint(commit), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", catalogName: "a", Step: 1}}, nil))
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, "a", 499, op))
-				require.Equal(t, uint64(500), reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64))
-				_, err = s.GetLastAllocateTS(ctx, 0, 1, op, "a")
+				require.Equal(t, uint64(500), requireInsertID[int64](t, ctx, s, op, 1, types.T_int64))
+				_, err := s.GetLastAllocateTS(ctx, 0, 1, op, "a")
 				require.NoError(t, err)
 				require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 1, 2, op), 0, "a", "b", 0, op))
 				if !commit {
 					require.NoError(t, op.Rollback(ctx))
-					require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
+					require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
 					next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, 0, nil), 0, "a")
 					require.NoError(t, err)
 					require.Equal(t, uint64(2), next)
@@ -6991,59 +6922,57 @@ func TestR2LegacyResetRename(t *testing.T) {
 				next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, 2, op), 0, "b")
 				require.NoError(t, err)
 				require.Equal(t, uint64(501), next)
-				require.Equal(t, uint64(501), reviewInsertID[int64](t, ctx, s, op, 2, types.T_int64))
+				require.Equal(t, uint64(501), requireInsertID[int64](t, ctx, s, op, 2, types.T_int64))
 				require.NoError(t, op.Commit(ctx))
 				next, err = s.CurrentValue(WithAutoIncrementEpoch(ctx, 2, nil), 0, "b")
 				require.NoError(t, err)
 				require.Equal(t, uint64(502), next)
-				require.Equal(t, uint64(502), reviewInsertID[int64](t, ctx, s, nil, 2, types.T_int64))
+				require.Equal(t, uint64(502), requireInsertID[int64](t, ctx, s, nil, 2, types.T_int64))
 			})
 		}
 	})
 }
 
-func TestR2RepeatedRenameEpoch(t *testing.T) {
+func TestRepeatedRenameEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, creator := range []bool{true, false} {
 			t.Run(fmt.Sprint(creator), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1}}, op))
 				if !creator {
 					require.NoError(t, op.Commit(ctx))
-					op, err = tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					op = newServiceTxn(t, ctx, tc)
 					defer op.Rollback(ctx)
 				}
 				require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 0, 1, op), 0, "id", "a", 0, op))
-				first := reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64)
+				first := requireInsertID[int64](t, ctx, s, op, 1, types.T_int64)
 				privateNext, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, 1, op), 0, "a")
 				require.NoError(t, err)
 				require.Equal(t, first+1, privateNext)
 				require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 1, 2, op), 0, "a", "b", 0, op))
-				require.Equal(t, first+1, reviewInsertID[int64](t, ctx, s, op, 2, types.T_int64))
+				require.Equal(t, first+1, requireInsertID[int64](t, ctx, s, op, 2, types.T_int64))
 				require.NoError(t, op.Commit(ctx))
 				require.Equal(t, uint32(2), s.getTableCache(0).epoch())
 				next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, 2, nil), 0, "b")
 				require.NoError(t, err)
 				require.Equal(t, first+2, next)
-				require.Equal(t, first+2, reviewInsertID[int64](t, ctx, s, nil, 2, types.T_int64))
+				require.Equal(t, first+2, requireInsertID[int64](t, ctx, s, nil, 2, types.T_int64))
 			})
 		}
 	})
 }
 
-func TestR2ColdMetadataWaiter(t *testing.T) {
+func TestColdMetadataWaiter(t *testing.T) {
 	for _, method := range []string{"index", "name", "epochless"} {
 		for _, scenario := range []string{"leader canceled", "reader canceled", "store error", "reload", "close"} {
 			t.Run(method+"/"+scenario, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				base := &failingGetColumnsStore{IncrValueStore: NewMemStore()}
 				store := &blockingGetColumnsStore{IncrValueStore: base}
@@ -7051,8 +6980,7 @@ func TestR2ColdMetadataWaiter(t *testing.T) {
 				defer s.Close()
 				require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1, Offset: 49}}, nil))
 				require.NoError(t, store.ForceSetOffset(WithAutoIncrementEpoch(ctx, 1, nil), 0, "id", 49, nil))
-				started, gate := store.blockNext()
-				release := sync.OnceFunc(func() { close(gate) })
+				started, release := store.blockNext()
 				defer release()
 				leaderCtx, stopLeader := context.WithCancel(ctx)
 				defer stopLeader()
@@ -7139,18 +7067,17 @@ func TestR2ColdMetadataWaiter(t *testing.T) {
 	}
 }
 
-func TestR2RenameResetEpoch(t *testing.T) {
+func TestRenameResetEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, startWithRename := range []bool{false, true} {
 			t.Run(fmt.Sprint(startWithRename), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1}}, nil))
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				name := "id"
 				epoch := uint32(0)
@@ -7162,7 +7089,7 @@ func TestR2RenameResetEpoch(t *testing.T) {
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, epoch, op), 0, name, 499, op))
 				want := uint64(500)
 				if startWithRename {
-					require.Equal(t, want, reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
+					require.Equal(t, want, requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
 					want++
 				}
 				require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, epoch, epoch+1, op), 0, name, "b", 0, op))
@@ -7170,17 +7097,17 @@ func TestR2RenameResetEpoch(t *testing.T) {
 				next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, epoch, op), 0, "b")
 				require.NoError(t, err)
 				require.Equal(t, want, next)
-				require.Equal(t, want, reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
+				require.Equal(t, want, requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
 				require.NoError(t, op.Commit(ctx))
 				require.Equal(t, epoch, s.getTableCache(0).epoch())
-				require.Equal(t, want+1, reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
+				require.Equal(t, want+1, requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
 			})
 		}
 	})
 }
 
-func TestR2ColdMetadataAfterReservation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+func TestColdMetadataAfterReservation(t *testing.T) {
+	ctx, cancel := serviceTestContext(t.Context())
 	defer cancel()
 	store := &delayedReservationStore{IncrValueStore: NewMemStore(), reserved: make(chan struct{}), resume: make(chan struct{})}
 	s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -7222,20 +7149,19 @@ func TestR2ColdMetadataAfterReservation(t *testing.T) {
 	cols, err := store.GetColumns(ctx, 0, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(59), cols[0].Offset)
-	require.Equal(t, uint64(50), reviewInsertID[int64](t, ctx, s, nil, 1, types.T_int64))
+	require.Equal(t, uint64(50), requireInsertID[int64](t, ctx, s, nil, 1, types.T_int64))
 }
 
-func TestR2RenameCacheReplacementFallback(t *testing.T) {
+func TestRenameCacheReplacementFallback(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, owner := range []string{"creator", "rename", "reset"} {
 			t.Run(owner, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore().(*memStore)
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 
 				def := []AutoColumn{{ColName: "id", Step: 1}}
@@ -7252,7 +7178,7 @@ func TestR2RenameCacheReplacementFallback(t *testing.T) {
 						require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, epoch, op), 0, name, 49, op))
 					}
 				}
-				reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
+				requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
 				cols, err := store.GetColumns(ctx, 0, op)
 				require.NoError(t, err)
 				want := cols[0].Offset + 1
@@ -7267,42 +7193,41 @@ func TestR2RenameCacheReplacementFallback(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, want, next)
 				}
-				require.Equal(t, want, reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
+				require.Equal(t, want, requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
 				require.NoError(t, op.Commit(ctx))
 				next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, epoch, nil), 0, "b")
 				require.NoError(t, err)
 				require.Equal(t, want+1, next)
-				require.Equal(t, want+1, reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
+				require.Equal(t, want+1, requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
 			})
 		}
 	})
 }
 
-func TestR3CaseOnlyRenameEpoch(t *testing.T) {
+func TestCaseOnlyRenameEpoch(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, path := range []string{"creator", "private", "reset", "committed"} {
 			for _, names := range [][]string{{"ID"}, {"ID", "a"}, {"a", "A"}} {
 				t.Run(path+"/"+strings.Join(names, "/"), func(t *testing.T) {
-					ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+					ctx, cancel := serviceTestContext(t.Context())
 					defer cancel()
 					store := NewMemStore()
 					s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 					defer s.Close()
-					op, err := tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					op := newServiceTxn(t, ctx, tc)
 					defer op.Rollback(ctx)
 					cols := []AutoColumn{{ColName: "id", Step: 1}}
 					if path == "creator" {
 						require.NoError(t, s.Create(ctx, 0, cols, op))
 					} else {
 						require.NoError(t, store.Create(ctx, 0, cols, nil))
-						require.Equal(t, uint64(1), reviewInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
+						require.Equal(t, uint64(1), requireInsertID[int64](t, ctx, s, nil, 0, types.T_int64))
 					}
 					var epoch uint32
 					if path == "reset" {
 						epoch = 1
 						require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, epoch, op), 0, "id", 49, op))
-						require.Equal(t, uint64(50), reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
+						require.Equal(t, uint64(50), requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
 					}
 					name := "id"
 					var last uint64
@@ -7311,7 +7236,7 @@ func TestR3CaseOnlyRenameEpoch(t *testing.T) {
 						name = nextName
 						epoch++
 						if path != "committed" {
-							got := reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
+							got := requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
 							if last != 0 {
 								require.Equal(t, last+1, got)
 							}
@@ -7333,18 +7258,18 @@ func TestR3CaseOnlyRenameEpoch(t *testing.T) {
 					next, err := s.CurrentValue(WithAutoIncrementEpoch(ctx, epoch, nil), 0, name)
 					require.NoError(t, err)
 					require.Equal(t, last+1, next)
-					require.Equal(t, next, reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
+					require.Equal(t, next, requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
 				})
 			}
 		}
 	})
 }
 
-func TestR3LegacyMultiColumnRename(t *testing.T) {
+func TestLegacyMultiColumnRename(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, warm := range []bool{false, true} {
 			t.Run(fmt.Sprint(warm), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore()
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -7383,8 +7308,7 @@ func TestR3LegacyMultiColumnRename(t *testing.T) {
 					require.Equal(t, offsets, []uint64{cols[0].Offset, cols[1].Offset})
 				}
 				for _, commit := range []bool{false, true} {
-					op, err := tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					op := newServiceTxn(t, ctx, tc)
 					defer op.Rollback(ctx)
 					require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 0, 1, op), 0, "b", "id", 1, op))
 					assertColumns(op, "a", "id")
@@ -7417,22 +7341,21 @@ func TestR3LegacyMultiColumnRename(t *testing.T) {
 	})
 }
 
-func TestR3ClosePendingPromotionInsert(t *testing.T) {
+func TestClosePendingPromotionInsert(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, renamed := range []bool{false, true} {
 			t.Run(fmt.Sprint(renamed), func(t *testing.T) {
 				defer leaktest.AfterTest(t)()
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := &delayedResetStore{IncrValueStore: NewMemStore(), published: make(chan struct{}), resume: make(chan struct{})}
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
 				require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1}}, nil))
-				op, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				op := newServiceTxn(t, ctx, tc)
 				defer op.Rollback(ctx)
 				require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, "id", 49, op))
-				require.Equal(t, uint64(50), reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64))
+				require.Equal(t, uint64(50), requireInsertID[int64](t, ctx, s, op, 1, types.T_int64))
 				epoch := uint32(1)
 				if renamed {
 					require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 1, 2, op), 0, "id", "a", 0, op))

@@ -271,8 +271,7 @@ func TestAllocatorOwnerGatePerTableIsolationRefcountCleanupAndCloseJoin(t *testi
 			started:        started,
 			release:        release,
 		}
-		op, err := tc.New(ctx, timestamp.Timestamp{})
-		require.NoError(t, err)
+		op := newServiceTxn(t, ctx, tc)
 		defer op.Rollback(ctx)
 		require.NoError(t, base.Create(ctx, 10, []AutoColumn{{TableID: 10, ColName: "id", ColIndex: 0, Step: 1}}, op))
 		require.NoError(t, base.Create(ctx, 20, []AutoColumn{{TableID: 20, ColName: "id", ColIndex: 0, Step: 1}}, op))
@@ -362,7 +361,7 @@ func TestAllocatorOwnerGatePerTableIsolationRefcountCleanupAndCloseJoin(t *testi
 			t.Fatal("allocator.close() did not interrupt and join in-flight owner op")
 		}
 		require.True(t, store.exited.Load(), "close returned before in-flight owner store op exited")
-		err = <-inFlightDone
+		err := <-inFlightDone
 		require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 		a.ownerMu.Lock()
 		require.Empty(t, a.ownerGates)
