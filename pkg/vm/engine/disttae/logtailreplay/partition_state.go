@@ -24,6 +24,7 @@ import (
 	"runtime/trace"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1976,18 +1977,91 @@ func (h *minHeap) Pop() interface{} {
 // callers for permits or multiplying the extra load by concurrent queries.
 var extraTombstoneReaders = make(chan struct{}, 24)
 
-// Find the first visible row in each stream. Each worker owns one iterator at
+// Dense CN deletes (for example a whole-table UPDATE) can span many
+// storage blocks per file. Consume them in the existing I/O workers instead
+// of reading all but the first block serially during the heap merge.
+// Each target block needs 1 KiB. Sparse streams and out-of-range offsets
+// stay on the streaming path, which also handles TN and in-memory deletes.
+type denseTombstones struct {
+	mu     sync.Mutex
+	blocks map[types.Blockid]*denseDeleteBlock
+	limit  int
+}
+
+type denseDeleteBlock struct {
+	mu   sync.Mutex
+	seen [objectio.BlockMaxRows / 64]uint64
+}
+
+func (d *denseTombstones) block(id types.Blockid) *denseDeleteBlock {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.blocks[id]
+	if b == nil && len(d.blocks) < d.limit {
+		if d.blocks == nil {
+			d.blocks = make(map[types.Blockid]*denseDeleteBlock)
+		}
+		b = new(denseDeleteBlock)
+		d.blocks[id] = b
+	}
+	return b
+}
+
+// nextWithContext checked visibility for the first row. Consume only rows
+// of that same target block, without crossing a commit timestamp check.
+// Leave the iterator on the first unconsumed row if we switch to the heap.
+func (d *denseTombstones) consume(it *tombstoneBlockIterator) bool {
+	const minRun = 128
+	rows := it.rowIds[it.rowIdx:]
+	id := rows[0].BorrowBlockID()
+	if len(it.rowIds) < minRun || rows[0].GetRowOffset() >= objectio.BlockMaxRows {
+		return false
+	}
+	// Sorted rows allow a short tail only when the entire remainder
+	// targets this block. Locate the run once, outside the bitmap lock.
+	if rows[len(rows)-1].CloneBlockID() != *id {
+		if len(rows) < minRun || rows[minRun-1].CloneBlockID() != *id {
+			return false
+		}
+		_, end := ioutil.FindStartEndOfBlockFromSortedRowids(rows, id)
+		rows = rows[:end]
+	}
+	b := d.block(*id)
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	for i := range rows {
+		off := rows[i].GetRowOffset()
+		if off >= objectio.BlockMaxRows {
+			break
+		}
+		b.seen[off/64] |= 1 << (off % 64)
+		it.rowIdx++
+	}
+	b.mu.Unlock()
+	return true
+}
+
+// Find the first visible row not absorbed into a bitmap. Each worker owns one iterator at
 // a time and writes only its own slot. Exhausted streams release their blocks
 // immediately, so a slow read need not hold up the next batch of objects.
-func loadTombstoneHeads(ctx context.Context, streams []*tombstoneBlockIterator) (minHeap, error) {
+func loadTombstoneHeads(ctx context.Context, streams []*tombstoneBlockIterator, dense *denseTombstones) (minHeap, error) {
 	heads := make(minHeap, len(streams), len(streams)+1)
 	load := func(ctx context.Context, i int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		it := streams[i]
-		if it.nextWithContext(ctx) {
+		for it.nextWithContext(ctx) {
+			if !it.needCheckTS && len(it.blocks) > 1 && dense.consume(it) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				continue
+			}
 			heads[i] = heapItem{rowId: it.current(), iter: it}
+			break
 		}
 		return it.err
 	}
@@ -2164,7 +2238,10 @@ func (p *PartitionState) countTombstoneStatsWithMerge(
 
 		iterators = append(iterators, it)
 	}
-	h, err := loadTombstoneHeads(ctx, iterators)
+	// Limit bitmap payload to 32 KiB per stream and 128 MiB per merge.
+	// At the limit, continue with the heap without rereading any blocks.
+	dense := denseTombstones{limit: min(len(iterators)*32, 1<<17)}
+	h, err := loadTombstoneHeads(ctx, iterators, &dense)
 	if err != nil {
 		return stats, err
 	}
@@ -2192,7 +2269,7 @@ func (p *PartitionState) countTombstoneStatsWithMerge(
 
 	// RowID order is (block ID, numeric row offset). Once all streams
 	// have passed a window, no duplicate can arrive for it.
-	var window tombstoneWindow
+	window := tombstoneWindow{dense: dense.blocks}
 	for h.Len() > 0 {
 		it := h[0].iter
 		window.add(&h[0].rowId)
@@ -2225,7 +2302,13 @@ func (p *PartitionState) countTombstoneStatsWithMerge(
 			}
 		}
 	}
-	stats.Rows += window.count + uint64(bits.OnesCount64(window.seen))
+	window.flush()
+	stats.Rows += window.count
+	for _, block := range dense.blocks {
+		for _, word := range block.seen[:] {
+			stats.Rows += uint64(bits.OnesCount64(word))
+		}
+	}
 	return stats, nil
 }
 
@@ -2235,6 +2318,7 @@ func (h minHeap) beforeOtherHeads(row *types.Rowid) bool {
 }
 
 type tombstoneWindow struct {
+	dense map[types.Blockid]*denseDeleteBlock
 	block types.Blockid
 	page  uint32
 	seen  uint64
@@ -2245,9 +2329,21 @@ func (w *tombstoneWindow) contains(row *types.Rowid) bool {
 	return row.GetRowOffset()/64 == w.page && row.CloneBlockID() == w.block
 }
 
+// After the readers join, the heap can merge overlapping words directly
+// into the bitmaps. Count all other words as in the streaming-only merge.
+func (w *tombstoneWindow) flush() {
+	if len(w.dense) != 0 && w.page < objectio.BlockMaxRows/64 {
+		if b := w.dense[w.block]; b != nil {
+			b.seen[w.page] |= w.seen
+			return
+		}
+	}
+	w.count += uint64(bits.OnesCount64(w.seen))
+}
+
 func (w *tombstoneWindow) add(row *types.Rowid) {
 	if !w.contains(row) {
-		w.count += uint64(bits.OnesCount64(w.seen))
+		w.flush()
 		w.block = row.CloneBlockID()
 		w.page = row.GetRowOffset() / 64
 		w.seen = 0
