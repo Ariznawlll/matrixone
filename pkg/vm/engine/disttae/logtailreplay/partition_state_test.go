@@ -2160,6 +2160,56 @@ func TestMergeTombstoneWindows(t *testing.T) {
 	write(false, 192)
 	write(false, 64, 129)
 	check(3, 10)
+
+	// Two dense streams and a stream that hands its suffix to the heap.
+	// Both TN and in-memory entries overlap a word already seen by a worker.
+	objects = nil
+	offsets := make([]uint32, 256)
+	for i := range offsets {
+		offsets[i] = uint32(64 + i)
+	}
+	write(false, offsets...)
+	write(false, offsets...)
+	write(false, append(offsets, 8192, ^uint32(0))...)
+	write(false, 64, 320, 8192)
+	write(true, 1, 2, 3, 70)
+	for i, off := range []uint32{71, 321} {
+		rid := types.NewRowIDWithObjectIDBlkNumAndRowID(id, 255, off)
+		state.inMemTombstoneRowIdIndex.Set(&PrimaryIndexEntry{
+			Bytes: rid[:], BlockID: rid.CloneBlockID(), RowID: rid,
+			Time: types.BuildTS(3+int64(i), 0), RowEntryID: int64(i + 1), Deleted: true,
+		})
+	}
+	check(3, 522)
+	check(4, 525)
+
+	// A failure after consuming the first dense block must not return a
+	// partial count. Metadata is warm from the checks above.
+	reader := &delayedTombstoneFS{FileService: fs, readErr: errors.New("dense read failed")}
+	reader.failAfter.Store(2)
+	initial := TombstoneStats{ObjectCnt: 1, BlockCnt: 2}
+	got, err := state.countTombstoneStatsWithMerge(t.Context(), types.BuildTS(4, 0), reader, objects[:1], initial)
+	require.ErrorIs(t, err, reader.readErr)
+	require.Equal(t, initial, got)
+	require.Zero(t, reader.active.Load())
+}
+
+func TestDenseTombstoneBudget(t *testing.T) {
+	id := types.Objectid{1}
+	d := denseTombstones{blocks: make(map[types.Blockid]*denseDeleteBlock), limit: 1}
+	it := &tombstoneBlockIterator{}
+	for _, blk := range []uint16{1, 2} {
+		for off := range uint32(256) {
+			it.rowIds = append(it.rowIds, types.NewRowIDWithObjectIDBlkNumAndRowID(id, blk, off))
+		}
+	}
+	require.True(t, d.consume(it))
+	require.False(t, d.consume(it))
+	require.Len(t, d.blocks, 1)
+	require.Equal(t, it.rowIds[256], it.current(), "heap must resume at first unconsumed row")
+	it.rowIdx = 0
+	require.True(t, d.consume(it), "existing block can be reused even at the limit")
+	require.Equal(t, 256, it.rowIdx)
 }
 
 // Interleave eight sorted streams within each data block, then replay one
