@@ -148,9 +148,7 @@ func TestExtractPrivilegeTipsIncludesEveryViewChain(t *testing.T) {
 }
 
 func TestViewOnlyRequirementWithoutChainFailsClosed(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	cache := ses.GetPrivilegeCache()
 	cache.add(objectTypeTable, privilegeLevelStarStar, "", "", PrivilegeTypeSelect)

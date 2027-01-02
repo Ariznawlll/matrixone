@@ -40,7 +40,7 @@ func makeBitAggExec(mp *mpool.MPool, aggID int64, param types.Type) AggFuncExec 
 }
 
 func TestBitOpsInt64(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.T_int64.ToType()
 
 	makeInputVec := func(values []int64, nulls []bool) *vector.Vector {
@@ -82,9 +82,7 @@ func TestBitOpsInt64(t *testing.T) {
 				require.Equal(t, tc.expect, vector.MustFixedColNoTypeCheck[uint64](results[0])[0])
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	})
@@ -110,9 +108,7 @@ func TestBitOpsInt64(t *testing.T) {
 				require.Equal(t, tc.expect, vector.MustFixedColNoTypeCheck[uint64](results[0])[0])
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	})
@@ -141,9 +137,7 @@ func TestBitOpsInt64(t *testing.T) {
 				require.Equal(t, tc.expect, vector.MustFixedColNoTypeCheck[uint64](results[0])[0])
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	})
@@ -175,16 +169,14 @@ func TestBitOpsInt64(t *testing.T) {
 				require.Equal(t, tc.expect, vector.MustFixedColNoTypeCheck[uint64](results[0])[0])
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	})
 }
 
 func TestBitOpsMultipleGroups(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.T_int64.ToType()
 
 	makeInputVec := func(values []int64) *vector.Vector {
@@ -232,16 +224,14 @@ func TestBitOpsMultipleGroups(t *testing.T) {
 				require.Equal(t, tc.expectGroup3, aggs[2])
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	})
 }
 
 func TestBitOpsBytes(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	makeInputVec := func(typ types.Type, values [][]byte, nulls []bool) *vector.Vector {
 		vec := vector.NewVec(typ)
@@ -280,9 +270,7 @@ func TestBitOpsBytes(t *testing.T) {
 		require.Equal(t, []byte{0x07}, results[0].GetBytesAt(0))
 
 		exec.Free()
-		for _, r := range results {
-			r.Free(mp)
-		}
+		freeAggVectors(mp, results)
 	})
 
 	// Neutral values for empty or all-NULL groups must preserve the argument
@@ -320,9 +308,7 @@ func TestBitOpsBytes(t *testing.T) {
 				require.Equal(t, tc.expect, results[0].GetBytesAt(0))
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 
 			t.Run(dim.name+" all-NULL group "+tc.name, func(t *testing.T) {
@@ -340,9 +326,7 @@ func TestBitOpsBytes(t *testing.T) {
 				require.Equal(t, tc.expect, results[0].GetBytesAt(0))
 
 				exec.Free()
-				for _, r := range results {
-					r.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	}
@@ -367,9 +351,7 @@ func TestBitOpsBytes(t *testing.T) {
 		require.Equal(t, []byte{0xF0, 0xF0, 0xF0}, results[0].GetBytesAt(2))
 
 		exec.Free()
-		for _, r := range results {
-			r.Free(mp)
-		}
+		freeAggVectors(mp, results)
 	})
 
 	// Merging an all-NULL group into an empty group and then flushing must
@@ -397,9 +379,7 @@ func TestBitOpsBytes(t *testing.T) {
 
 		exec1.Free()
 		exec2.Free()
-		for _, r := range results {
-			r.Free(mp)
-		}
+		freeAggVectors(mp, results)
 	})
 
 	// When SetBytesAt fails during BulkFill (e.g. OOM on varlena allocation),

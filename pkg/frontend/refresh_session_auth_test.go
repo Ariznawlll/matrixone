@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/require"
 
@@ -85,8 +84,7 @@ func newRefreshAuthLockResult(status string, attempts uint64) *MysqlResultSet {
 }
 
 func TestRoutineRefreshSessionAuthRevalidatesCurrentCatalog(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	oldSession := newTestSession(t, ctrl)
+	oldSession := newTestSession(t)
 	protocol, ok := oldSession.GetResponser().MysqlRrWr().(*MysqlProtocolImpl)
 	require.True(t, ok)
 	protocol.SV.SkipCheckUser = false

@@ -46,7 +46,7 @@ func TestPreallocatedResultGrowthAcrossChunks(t *testing.T) {
 		{"full_then_full", 4, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			ret := initAggResultWithFixedTypeResult[int64](mp, types.T_int64.ToType(), true, 0, false)
 			t.Cleanup(func() { ret.free(); require.Zero(t, mp.CurrNB()) })
 			ret.optInformation.chunkSize = 4
@@ -63,9 +63,7 @@ func TestPreallocatedResultGrowthAcrossChunks(t *testing.T) {
 			}
 			output := ret.flushAll()
 			t.Cleanup(func() {
-				for _, chunk := range output {
-					chunk.Free(mp)
-				}
+				freeAggVectors(mp, output)
 			})
 			require.Equal(t, (count+3)/4, len(output))
 			for i := 0; i < count; i++ {
@@ -86,10 +84,11 @@ func TestPreallocatedResultGrowthAcrossChunks(t *testing.T) {
 func TestExtendResultPurely(t *testing.T) {
 	blockLimitation := 100
 
-	mg := mpool.MustNewZeroNoFixed()
+	mg := newAggTestPool(t)
 	{
 		osr := optSplitResult{}
 		osr.init(mg, types.T_bool.ToType(), false, false)
+		defer osr.free()
 		osr.optInformation.chunkSize = blockLimitation
 
 		// pre extendResultPurely 130 rows.
@@ -117,7 +116,7 @@ func TestExtendResultPurely(t *testing.T) {
 func TestFlushAll(t *testing.T) {
 	blockLimitation := 100
 
-	mg := mpool.MustNewZeroNoFixed()
+	mg := newAggTestPool(t)
 	{
 		osr := optSplitResult{}
 		osr.init(mg, types.T_bool.ToType(), false, false)
@@ -174,7 +173,7 @@ func checkCapSituation(t *testing.T, expected []int, src []*vector.Vector, ourLi
 }
 
 func TestResultSize(t *testing.T) {
-	mp := mpool.MustNewZeroNoFixed()
+	mp := newAggTestPool(t)
 	chunkSize := 10
 
 	// Test aggResultWithFixedType

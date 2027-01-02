@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
@@ -32,8 +31,9 @@ func (g fakeSerdeGroup) MarshalBinary() ([]byte, error) {
 }
 
 func TestRuntimeAggSerdeMarshalAndUnmarshal(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	ret := initAggResultWithFixedTypeResult[int64](mp, types.T_int64.ToType(), true, 0, false)
+	defer ret.free()
 	ret.optInformation.chunkSize = 4
 	require.NoError(t, ret.grows(2))
 	ret.values[0][0] = 11
@@ -50,6 +50,7 @@ func TestRuntimeAggSerdeMarshalAndUnmarshal(t *testing.T) {
 	require.Equal(t, int64(2), cnt)
 
 	restored := initAggResultWithFixedTypeResult[int64](mp, types.T_int64.ToType(), true, 0, false)
+	defer restored.free()
 	require.NoError(t, restored.unmarshalFromReader(reader))
 	require.Equal(t, 2, restored.resultList[0].Length())
 	require.Equal(t, []int64{11, 22}, vector.MustFixedColNoTypeCheck[int64](restored.resultList[0]))
@@ -73,8 +74,9 @@ func TestRuntimeAggSerdeMarshalAndUnmarshal(t *testing.T) {
 }
 
 func TestRuntimeAggSerdeChunkAndNoGroupPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	ret := initAggResultWithBytesTypeResult(mp, types.T_varchar.ToType(), true, "", false)
+	defer ret.free()
 	ret.optInformation.chunkSize = 2
 	require.NoError(t, ret.grows(3))
 	require.NoError(t, vector.SetBytesAt(ret.resultList[0], 0, []byte("a"), mp))
@@ -99,6 +101,7 @@ func TestRuntimeAggSerdeChunkAndNoGroupPaths(t *testing.T) {
 	require.NoError(t, ret.marshalToBuffers([][]uint8{{1, 1}, {1}}, &noGroup))
 
 	restored := initAggResultWithBytesTypeResult(mp, types.T_varchar.ToType(), true, "", false)
+	defer restored.free()
 	require.NoError(t, unmarshalFromReaderNoGroup(bytes.NewReader(noGroup.Bytes()), &restored.optSplitResult))
 	require.Equal(t, ret.optInformation.chunkSize, restored.optInformation.chunkSize)
 	require.Len(t, restored.resultList, 1)
@@ -107,6 +110,7 @@ func TestRuntimeAggSerdeChunkAndNoGroupPaths(t *testing.T) {
 	require.Equal(t, "c", string(restored.resultList[0].GetBytesAt(2)))
 
 	empty := initAggResultWithBytesTypeResult(mp, types.T_varchar.ToType(), true, "", false)
+	defer empty.free()
 	err = unmarshalFromReaderNoGroup(bytes.NewReader([]byte{1, 2, 3}), &empty.optSplitResult)
 	require.Error(t, err)
 }

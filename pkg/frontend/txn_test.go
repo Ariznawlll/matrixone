@@ -31,7 +31,6 @@ import (
 	"github.com/matrixorigin/matrixone/pkg/config"
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	mock_frontend "github.com/matrixorigin/matrixone/pkg/frontend/test"
-	"github.com/matrixorigin/matrixone/pkg/pb/lock"
 	"github.com/matrixorigin/matrixone/pkg/pb/timestamp"
 	"github.com/matrixorigin/matrixone/pkg/pb/txn"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect/mysql"
@@ -205,6 +204,7 @@ func TestStatementExportLoggerTxnModeOnOptimisticCN(t *testing.T) {
 }
 
 type testWorkspace struct {
+	client.Workspace
 	start               bool
 	incr                bool
 	mu                  sync.Mutex
@@ -238,10 +238,6 @@ func (txn *testWorkspace) GetCCPRTaskID() string { return "" }
 func (txn *testWorkspace) SetSyncProtectionJobID(jobID string) {}
 
 func (txn *testWorkspace) GetSyncProtectionJobID() string { return "" }
-
-func (txn *testWorkspace) Readonly() bool {
-	panic("implement me")
-}
 
 func (txn *testWorkspace) PPString() string {
 	//TODO implement me
@@ -324,18 +320,8 @@ func (txn *testWorkspace) RollbackLastStatement(ctx context.Context) error {
 	return nil
 }
 
-func (t *testWorkspace) WriteOffset() uint64 {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (t *testWorkspace) Adjust(writeOffset uint64) error {
 	return nil
-}
-
-func (t *testWorkspace) Commit(ctx context.Context) ([]txn.TxnRequest, error) {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (t *testWorkspace) FinalizeCommit(ctx context.Context) {
@@ -344,27 +330,7 @@ func (t *testWorkspace) FinalizeCommit(ctx context.Context) {
 func (t *testWorkspace) FinalizeCommitWithUnknownResult(ctx context.Context) {
 }
 
-func (t *testWorkspace) Rollback(ctx context.Context) error {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (t *testWorkspace) IncrSQLCount() {
-}
-
-func (t *testWorkspace) GetSQLCount() uint64 {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (t *testWorkspace) CloneSnapshotWS() client.Workspace {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (t *testWorkspace) BindTxnOp(op client.TxnOperator) {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (t *testWorkspace) SetHaveDDL(flag bool) {
@@ -480,7 +446,7 @@ func newMockErrSession(t *testing.T, ctx context.Context, ctrl *gomock.Controlle
 		CommitOrRollbackTimeout: time.Second,
 	}).AnyTimes()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	getPu("").TxnClient = txnClient
 	getPu("").StorageEngine = eng
 	ses.txnHandler.storage = eng
@@ -511,7 +477,7 @@ func newMockErrSession2(t *testing.T, ctx context.Context, ctrl *gomock.Controll
 		CommitOrRollbackTimeout: time.Second,
 	}).AnyTimes()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	getPu("").TxnClient = txnClient
 	getPu("").StorageEngine = eng
 	ses.txnHandler.storage = eng
@@ -544,7 +510,7 @@ func newMockErrSession3(t *testing.T, ctx context.Context, ctrl *gomock.Controll
 		CommitOrRollbackTimeout: time.Second,
 	}).AnyTimes()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	getPu("").TxnClient = txnClient
 	getPu("").StorageEngine = eng
 	ses.txnHandler.storage = eng
@@ -563,7 +529,7 @@ func newMockErrSession4(t *testing.T, ctx context.Context, ctrl *gomock.Controll
 		CommitOrRollbackTimeout: time.Second,
 	}).AnyTimes()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	getPu("").TxnClient = txnClient
 	getPu("").StorageEngine = eng
 	ses.txnHandler.storage = eng
@@ -594,11 +560,11 @@ func Test_rollbackStatement(t *testing.T) {
 		ioses.EXPECT().RemoteAddress().Return("").AnyTimes()
 		ioses.EXPECT().Ref().AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		//case1. autocommit && not_begin. Insert Stmt (need not to be committed in the active txn)
 		ec.txnOpt = FeTxnOption{
@@ -726,7 +692,7 @@ func Test_rollbackStatement(t *testing.T) {
 			return txnOp, nil
 		}
 		ses := newMockErrSession4(t, ctx, ctrl, newFunc)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		//case1. autocommit && not_begin. Insert Stmt (need not to be committed in the active txn)
 		ec.txnOpt = FeTxnOption{
@@ -752,7 +718,7 @@ func Test_rollbackStatement2(t *testing.T) {
 
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession(t, ctx, ctrl)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		//case1. autocommit && not_begin. Insert Stmt (need not to be committed in the active txn)
@@ -779,7 +745,7 @@ func Test_rollbackStatement3(t *testing.T) {
 
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession(t, ctx, ctrl)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		//case2.1 autocommit && begin && CreateSequence (need to be committed in the active txn)
@@ -809,7 +775,7 @@ func Test_rollbackStatement4(t *testing.T) {
 
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession(t, ctx, ctrl)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		//case2.2 not_autocommit && not_begin && CreateSequence (need to be committed in the active txn)
 		err := ses.GetTxnHandler().Create(ec)
@@ -839,7 +805,7 @@ func Test_rollbackStatement5(t *testing.T) {
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession2(t, ctx, ctrl)
 		var txnOp TxnOperator
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		//case3.1 not_autocommit && not_begin && Insert Stmt (need not to be committed in the active txn)
 		err := ses.GetTxnHandler().Create(ec)
@@ -875,7 +841,7 @@ func Test_rollbackStatement6(t *testing.T) {
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession2(t, ctx, ctrl)
 		var txnOp TxnOperator
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		//case3.2 not_autocommit && begin && Insert Stmt (need not to be committed in the active txn)
@@ -911,7 +877,7 @@ func Test_rollbackStatement6(t *testing.T) {
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession(t, ctx, ctrl)
 		var txnOp TxnOperator
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		//case3.2 not_autocommit && begin && Insert Stmt (need not to be committed in the active txn)
 		err := ses.GetTxnHandler().SetAutocommit(ec, true, false)
@@ -950,7 +916,7 @@ func Test_commit(t *testing.T) {
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
 		ses := newMockErrSession3(t, ctx, ctrl)
 		var txnOp TxnOperator
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		ec.txnOpt = FeTxnOption{
 			autoCommit: true,
@@ -976,7 +942,7 @@ func TestCommitTxnUnknownInvalidatesTxnOperator(t *testing.T) {
 		defer ctrl.Finish()
 
 		ctx := defines.AttachAccountId(context.TODO(), sysAccountID)
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		eng := mock_frontend.NewMockEngine(ctrl)
 		eng.EXPECT().Hints().Return(engine.Hints{
 			CommitOrRollbackTimeout: time.Second,
@@ -994,7 +960,7 @@ func TestCommitTxnUnknownInvalidatesTxnOperator(t *testing.T) {
 		ses.txnHandler.txnCtx = ctx
 		ses.txnHandler.shareTxn = false
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		ec.stmt = &tree.Insert{}
 		ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1012,7 +978,7 @@ func TestCommitTxnUnknownInvalidatesTxnOperator(t *testing.T) {
 func TestCommitFailureAdvancesSessionGeneration(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	eng := mock_frontend.NewMockEngine(ctrl)
 	eng.EXPECT().Hints().Return(engine.Hints{
 		CommitOrRollbackTimeout: time.Second,
@@ -1030,7 +996,7 @@ func TestCommitFailureAdvancesSessionGeneration(t *testing.T) {
 	ses.txnHandler.txnCtx = ctx
 	ses.txnHandler.shareTxn = false
 
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	ec.ses = ses
 	ec.stmt = &tree.Select{}
 	ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1197,8 +1163,7 @@ func TestSetVarFinishesStandaloneTransaction(t *testing.T) {
 func TestFinishTxnReconnectErrorRollsBackExplicitTxn(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	require.NoError(t, ses.SetSessionSysVar(ctx, "mo_rollback_txn_on_error", int64(0)))
 	eng := mock_frontend.NewMockEngine(ctrl)
 	eng.EXPECT().Hints().Return(engine.Hints{CommitOrRollbackTimeout: time.Second}).AnyTimes()
@@ -1211,7 +1176,7 @@ func TestFinishTxnReconnectErrorRollsBackExplicitTxn(t *testing.T) {
 	ses.txnHandler.txnOp = op
 	ses.txnHandler.txnCtx = ctx
 	ses.txnHandler.optionBits |= OPTION_BEGIN
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	ec.ses = ses
 	ec.stmt = &tree.Delete{}
 	ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1259,7 +1224,7 @@ func TestRollbackDDLAdvancesSessionGeneration(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			eng := mock_frontend.NewMockEngine(ctrl)
 			eng.EXPECT().Hints().Return(engine.Hints{
 				CommitOrRollbackTimeout: time.Second,
@@ -1279,7 +1244,7 @@ func TestRollbackDDLAdvancesSessionGeneration(t *testing.T) {
 			ses.txnHandler.txnCtx = ctx
 			ses.txnHandler.shareTxn = false
 
-			ec := newTestExecCtx(ctx, ctrl)
+			ec := &ExecCtx{reqCtx: ctx}
 			ec.ses = ses
 			ec.stmt = &tree.RollbackTransaction{}
 			ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1334,8 +1299,7 @@ func TestSessionLockWaitTimeoutPreservesExplicitTxn(t *testing.T) {
 		t.Run(sql, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			eng := mock_frontend.NewMockEngine(ctrl)
 			eng.EXPECT().Hints().Return(engine.Hints{
 				CommitOrRollbackTimeout: time.Second,
@@ -1346,7 +1310,7 @@ func TestSessionLockWaitTimeoutPreservesExplicitTxn(t *testing.T) {
 			set, err := mysql.ParseOne(ctx, sql, 1)
 			require.NoError(t, err)
 			defer set.Free()
-			ec := newTestExecCtx(ctx, ctrl)
+			ec := &ExecCtx{reqCtx: ctx}
 			ec.ses = ses
 
 			for _, commit := range []bool{false, true} {
@@ -1397,8 +1361,7 @@ func TestSessionLockWaitTimeoutPreservesExplicitTxn(t *testing.T) {
 func TestMixedLockWaitTimeoutSetErrorPreservesExplicitTxn(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	value, err := ses.GetSessionSysVar("mo_rollback_txn_on_error")
 	require.NoError(t, err)
 	require.Equal(t, int8(0), value)
@@ -1418,7 +1381,7 @@ func TestMixedLockWaitTimeoutSetErrorPreservesExplicitTxn(t *testing.T) {
 	stmt, err := mysql.ParseOne(ctx, "SET SESSION innodb_lock_wait_timeout=1, nonexistent_sysvar=1", 1)
 	require.NoError(t, err)
 	defer stmt.Free()
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	ec.ses = ses
 	ec.stmt = stmt
 	ec.txnOpt = FeTxnOption{autoCommit: true, statementRollbackReady: true}
@@ -1444,8 +1407,7 @@ func TestFinishTxnLockWaitTimeoutRollbackPolicy(t *testing.T) {
 		t.Run(fmt.Sprintf("strict=%d", strict), func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			require.NoError(t, ses.SetSessionSysVar(ctx, "mo_rollback_txn_on_error", int64(strict)))
 			value, err := ses.GetSessionSysVar("mo_rollback_txn_on_error")
 			require.NoError(t, err)
@@ -1463,7 +1425,7 @@ func TestFinishTxnLockWaitTimeoutRollbackPolicy(t *testing.T) {
 			th.txnCtx = ctx
 			setBits(&th.optionBits, OPTION_BEGIN)
 
-			ec := newTestExecCtx(ctx, ctrl)
+			ec := &ExecCtx{reqCtx: ctx}
 			ec.ses = ses
 			ec.stmt = &tree.Update{}
 			ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1486,7 +1448,7 @@ func TestFinishTxnLockWaitTimeoutRollbackPolicy(t *testing.T) {
 func TestCommitPanicRollbackAdvancesSessionGeneration(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx := defines.AttachAccountId(context.Background(), sysAccountID)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	eng := mock_frontend.NewMockEngine(ctrl)
 	eng.EXPECT().Hints().Return(engine.Hints{
 		CommitOrRollbackTimeout: time.Second,
@@ -1504,7 +1466,7 @@ func TestCommitPanicRollbackAdvancesSessionGeneration(t *testing.T) {
 	ses.txnHandler.txnCtx = ctx
 	ses.txnHandler.shareTxn = false
 
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	ec.ses = ses
 	ec.stmt = &tree.Select{}
 	ec.txnOpt = FeTxnOption{autoCommit: true}
@@ -1531,6 +1493,7 @@ const (
 )
 
 type testTxnOp struct {
+	client.TxnOperator
 	meta                 txn.TxnMeta
 	wp                   *testWorkspace
 	mod                  int
@@ -1548,82 +1511,12 @@ func newTestTxnOp() *testTxnOp {
 	}
 }
 
-func (txnop *testTxnOp) GetOverview() client.TxnOverview {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) CloneSnapshotOp(snapshot timestamp.Timestamp) client.TxnOperator {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) IsSnapOp() bool {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (txnop *testTxnOp) Txn() txn.TxnMeta {
 	return txnop.meta
 }
 
-func (txnop *testTxnOp) TxnOptions() txn.TxnOptions {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) TxnRef() *txn.TxnMeta {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Snapshot() (txn.CNTxnSnapshot, error) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) UpdateSnapshot(ctx context.Context, ts timestamp.Timestamp) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) SnapshotTS() timestamp.Timestamp {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) SetSnapshotTS(ts timestamp.Timestamp) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) CreateTS() timestamp.Timestamp {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (txnop *testTxnOp) Status() txn.TxnStatus {
 	return txnop.meta.Status
-}
-
-func (txnop *testTxnOp) ApplySnapshot(data []byte) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Read(ctx context.Context, ops []txn.TxnRequest) (*rpc.SendResult, error) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Write(ctx context.Context, ops []txn.TxnRequest) (*rpc.SendResult, error) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) WriteAndCommit(ctx context.Context, ops []txn.TxnRequest) (*rpc.SendResult, error) {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (txnop *testTxnOp) Commit(ctx context.Context) error {
@@ -1647,16 +1540,6 @@ func (txnop *testTxnOp) Rollback(ctx context.Context) error {
 	return nil
 }
 
-func (txnop *testTxnOp) AddLockTable(locktable lock.LockTable) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) HasLockTable(table uint64) bool {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (txnop *testTxnOp) CheckLockTableBinds(ctx context.Context) error {
 	txnop.checkLockTableChecks++
 	if txnop.checkLockTableBinds != nil {
@@ -1665,43 +1548,8 @@ func (txnop *testTxnOp) CheckLockTableBinds(ctx context.Context) error {
 	return nil
 }
 
-func (txnop *testTxnOp) AddWaitLock(tableID uint64, rows [][]byte, opt lock.LockOptions) uint64 {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) RemoveWaitLock(key uint64) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) LockSkipped(tableID uint64, mode lock.LockMode) bool {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) GetWaitActiveCost() time.Duration {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) AddWorkspace(workspace client.Workspace) {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (txnop *testTxnOp) GetWorkspace() client.Workspace {
 	return txnop.wp
-}
-
-func (txnop *testTxnOp) AppendEventCallback(event client.EventType, callbacks ...client.TxnEventCallback) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Debug(ctx context.Context, ops []txn.TxnRequest) (*rpc.SendResult, error) {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (txnop *testTxnOp) NextSequence() uint64 {
@@ -1715,43 +1563,8 @@ func (txnop *testTxnOp) EnterRunSqlWithTokenAndSQL(_ context.CancelFunc, _ strin
 func (txnop *testTxnOp) ExitRunSqlWithToken(_ uint64) {
 }
 
-func (txnop *testTxnOp) EnterIncrStmt() {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) ExitIncrStmt() {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) EnterRollbackStmt() {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) ExitRollbackStmt() {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (txnop *testTxnOp) SetFootPrints(id int, enter bool) {
 
-}
-
-func (txnop *testTxnOp) Set(string, any) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Get(string) (any, bool) {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (txnop *testTxnOp) Delete(string) {
-	//TODO implement me
-	panic("implement me")
 }
 
 // TestAutocommitStatusSync tests that autocommit status is correctly preserved
@@ -1774,11 +1587,11 @@ func TestAutocommitStatusSync(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		// Case 1: SET autocommit=0 should preserve status after commit
@@ -1828,11 +1641,11 @@ func TestAutocommitStatusSync(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		// Case 2: SET autocommit=1 (off -> on) should work correctly
@@ -1873,11 +1686,11 @@ func TestAutocommitStatusSync(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		// Case 3: Multiple transitions ON -> OFF -> ON
@@ -1934,11 +1747,11 @@ func TestInvalidateTxnUnsafePreservesAutocommit(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		// Test case: After commit, SERVER_STATUS_IN_TRANS should be cleared
@@ -2031,11 +1844,11 @@ func TestOptionBitsPreservedAfterInvalidate(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		convey.Convey("OPTION_BEGIN is cleared but OPTION_NOT_AUTOCOMMIT preserved after commit", func() {
@@ -2098,11 +1911,11 @@ func TestSetAutocommitStatusInResponse(t *testing.T) {
 			CommitOrRollbackTimeout: time.Second,
 		}).AnyTimes()
 
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		getPu("").TxnClient = txnClient
 		ses.txnHandler.storage = eng
 
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 
 		// Simulate the bug scenario:
@@ -2172,7 +1985,7 @@ func TestStandaloneSleepKillDuringAdmission(t *testing.T) {
 		return nil, admission.Err()
 	})
 	defer ses.Close()
-	ec := newTestExecCtx(request, ctrl)
+	ec := &ExecCtx{reqCtx: request}
 	ec.ses = ses
 	ec.reqCtx = request
 	ec.txnOpt = FeTxnOption{autoCommit: true}

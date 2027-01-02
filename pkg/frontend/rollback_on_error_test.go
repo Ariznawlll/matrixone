@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
 	"github.com/stretchr/testify/require"
 )
@@ -30,10 +29,7 @@ import (
 // MySQL's behaviour -- a failed statement rolls back the statement, not the
 // transaction.
 func TestSessionRollsBackTxnOnError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := context.Background()
 
 	errs := map[string]error{
@@ -70,10 +66,7 @@ func TestSessionRollsBackTxnOnError(t *testing.T) {
 // the same type, and it must not discard a transaction even with the strictest
 // setting -- only errors do.
 func TestWarningsNeverRollBackTxn(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	require.NoError(t, ses.SetSessionSysVar(context.Background(), "mo_rollback_txn_on_error", int64(1)))
 
 	// moerr's full taxonomy is covered by TestIsRealError in that package;
@@ -146,10 +139,7 @@ func TestUnreadableSettingKeepsMySQLBehaviour(t *testing.T) {
 // "any error MO happens to have wrapped", which is not a distinction a user
 // can see or predict.
 func TestNonMoerrIsStillAnError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := context.Background()
 
 	plain := errors.New("driver went away")
@@ -179,10 +169,7 @@ func TestNonMoerrIsStillAnError(t *testing.T) {
 // handled, so anything it does when it should not do it would roll back a
 // second time or roll back a transaction nobody opted to discard.
 func TestPreExecutionRollbackIsGuarded(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := context.Background()
 	execCtx := &ExecCtx{reqCtx: ctx, ses: ses}
 	boom := moerr.NewInternalErrorNoCtx("boom")

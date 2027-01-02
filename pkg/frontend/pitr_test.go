@@ -1555,7 +1555,7 @@ func Test_restoreViews(t *testing.T) {
 }
 
 func TestSortRestoreViewDependenciesKeepsCallerDatabase(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
+	ses := newTestSession(t)
 	t.Cleanup(ses.Close)
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 	compCtx := ses.GetTxnCompileCtx()
@@ -1802,7 +1802,7 @@ func newPitrLifecycleTestSession(
 ) (*Session, *backgroundExecTest, context.Context) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	bh := newBackgroundExecTest()
 	registerEmptyHistoricalLineageResults(bh)
 	bhStub := gostub.StubFunc(&NewBackgroundExec, bh)

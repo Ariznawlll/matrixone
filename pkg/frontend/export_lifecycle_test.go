@@ -452,7 +452,7 @@ func TestExportCleanupKeepsWholeTransactionRollback(t *testing.T) {
 	ses := newMockErrSession3(t, ctx, ctrl)
 	defer ses.Close()
 	require.NoError(t, ses.SetSessionSysVar(ctx, "mo_rollback_txn_on_error", int64(0)))
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	ec.ses = ses
 	require.NoError(t, ses.GetTxnHandler().SetAutocommit(ec, true, false))
 	ec.txnOpt = FeTxnOption{byBegin: true}
@@ -479,9 +479,7 @@ func TestStoredResultDumpCancellationOwnership(t *testing.T) {
 	for _, phase := range []string{"header-error", "source-error", "parent-cancel"} {
 		t.Run(phase, func(t *testing.T) {
 			ioutil.RunPipelineTest(func() {
-				ctrl := gomock.NewController(t)
-				ses := newTestSession(t, ctrl)
-				defer ses.Close()
+				ses := newTestSession(t)
 				ses.proc.Base.SessionInfo.Account = sysAccountName
 				ses.proc.Base.SessionInfo.Role = moAdminRoleName
 				key := &struct{}{}

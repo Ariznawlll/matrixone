@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/catalog"
 	"github.com/matrixorigin/matrixone/pkg/config"
 	"github.com/matrixorigin/matrixone/pkg/pb/api"
@@ -253,9 +252,7 @@ func TestReadProtectedPolicyCatalog(t *testing.T) {
 }
 
 func TestProtectedPolicyCertificateInvalidation(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3})
 	reader := &authorizationVersionReader{}
 	pu := config.NewParameterUnit(&config.FrontendParameters{}, reader, nil, nil)
@@ -311,9 +308,7 @@ func (e *protectedPolicyTargetEngine) ReadTableContentVersions(_ context.Context
 }
 
 func TestProtectedPolicyCachedSnapshotRequiresSameReplayGeneration(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3})
 	min := timestamp.Timestamp{PhysicalTime: 10}
 	snapshot := timestamp.Timestamp{PhysicalTime: 20}
@@ -389,9 +384,7 @@ func TestProtectedPolicyRespectsAuthorizationSnapshot(t *testing.T) {
 		{name: "target below floor fails closed", supported: true, target: 140, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3})
 
 			general := timestamp.Timestamp{PhysicalTime: 150}
@@ -482,9 +475,7 @@ func TestAuthorizationWaitHonorsCancellation(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
 			pu.SV.SetDefaultValues()
 			pu.TxnClient = &authorizationSnapshotReader{snapshot: timestamp.Timestamp{PhysicalTime: 100}}
@@ -549,9 +540,7 @@ func (*policyConcurrentTxnClient) ReadSnapshot(ctx context.Context, _ timestamp.
 }
 
 func TestProtectedPolicyConcurrentStatementReads(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3})
 	ses.SetFromRealUser(true)
 	eng := &policyConcurrentEngine{entered: make(chan struct{}), release: make(chan struct{})}
@@ -595,9 +584,7 @@ func TestProtectedPolicyConcurrentStatementReads(t *testing.T) {
 }
 
 func TestProtectedPolicyCanceledLoadCanRetry(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3})
 	ses.SetFromRealUser(true)
 	eng := &policyConcurrentEngine{entered: make(chan struct{}), release: make(chan struct{})}

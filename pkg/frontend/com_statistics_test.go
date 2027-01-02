@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,11 +37,10 @@ func TestStatisticsText(t *testing.T) {
 
 func TestComStatisticsPacketAndPing(t *testing.T) {
 	ctx := context.Background()
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.txnHandler = &TxnHandler{}
 	ses.setRoutineManager(&RoutineManager{clients: map[*Conn]*Routine{new(Conn): new(Routine)}})
-	ec := newTestExecCtx(ctx, ctrl)
+	ec := &ExecCtx{reqCtx: ctx}
 	raw, conn := newTestConn(t, NewLeakCheckAllocator())
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	proto := &MysqlProtocolImpl{tcpConn: conn, io: gIO, capability: CLIENT_PROTOCOL_41 | CLIENT_SESSION_TRACK}

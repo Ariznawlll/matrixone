@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
 	"github.com/matrixorigin/matrixone/pkg/catalog"
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
@@ -132,10 +131,8 @@ func TestTableMaintenanceTargetsAndNoDBError(t *testing.T) {
 }
 
 func TestTableMaintenanceUnsupportedQualifiersRejected(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.SetDatabaseName("test_db")
 
 	atTsTbl := tree.NewTableName("t1", tree.ObjectNamePrefix{}, &tree.AtTimeStamp{
@@ -165,10 +162,8 @@ func TestTableMaintenanceUnsupportedQualifiersRejected(t *testing.T) {
 }
 
 func TestTableMaintenanceStatusHandlers(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.SetDatabaseName("test_db")
 
 	baseDef := &plan.TableDef{Name: "t_base", TableType: catalog.SystemOrdinaryRel}
@@ -279,7 +274,7 @@ func TestTableMaintenanceStatusHandlers(t *testing.T) {
 	})
 
 	t.Run("mixed no-default-db isolates unqualified target while processing qualified targets", func(t *testing.T) {
-		noDBSes := newTestSession(t, ctrl)
+		noDBSes := newTestSession(t)
 		noDBSes.SetDatabaseName("")
 		mixedTables := tree.TableNames{
 			tree.NewTableName("t_base", tree.ObjectNamePrefix{SchemaName: "db1", ExplicitSchema: true}, nil),
@@ -364,10 +359,8 @@ func TestTableMaintenanceStatusHandlers(t *testing.T) {
 }
 
 func TestHandleChecksumTableStmtAndWarnings(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.errInfo = &errInfo{}
 	ses.SetDatabaseName("test_db")
 
@@ -482,7 +475,7 @@ func TestHandleChecksumTableStmtAndWarnings(t *testing.T) {
 	require.EqualValues(t, 2, ses.statementWarningCount())
 
 	// Mixed no-default-db CHECKSUM emits NULL + warning 1046 for unqualified target and still computes qualified targets.
-	noDBSes := newTestSession(t, ctrl)
+	noDBSes := newTestSession(t)
 	noDBSes.errInfo = &errInfo{}
 	noDBSes.SetDatabaseName("")
 	mixedCtx := &ExecCtx{
@@ -684,9 +677,7 @@ func TestTableMaintenanceFatalErrorsAbortImmediately(t *testing.T) {
 
 	for _, tc := range fatalCases {
 		t.Run("CHECK resolve "+tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			ses.SetDatabaseName("test_db")
 
 			stubAuth := gostub.Stub(&authorizeTableMaintenanceFunc, func(context.Context, *Session, tree.Statement, []tableMaintenanceTarget, bool, bool) error {
@@ -729,9 +720,7 @@ func TestTableMaintenanceFatalErrorsAbortImmediately(t *testing.T) {
 		})
 
 		t.Run("CHECKSUM scan "+tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			ses.errInfo = &errInfo{}
 			ses.SetDatabaseName("test_db")
 
@@ -967,10 +956,8 @@ func TestTableMaintenanceBackSessionDispatch(t *testing.T) {
 }
 
 func TestTableMaintenancePreparedStatementRejected(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	execCtx := &ExecCtx{reqCtx: context.Background(), ses: ses}
 	defer execCtx.Close()
 

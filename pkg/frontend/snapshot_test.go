@@ -1054,11 +1054,8 @@ func Test_restoreAccountUsingClusterSnapshotToNew(t *testing.T) {
 
 func Test_dropExistsAccount_InRestoreTransaction(t *testing.T) {
 	convey.Convey("dropExistsAccount should not create new transaction during restore", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
-		ses := newTestSession(t, ctrl)
-		defer ses.Close()
+		ses := newTestSession(t)
 
 		bh := &backgroundExecTestWithHistory{}
 		bh.init()
@@ -1609,8 +1606,6 @@ func Test_handleGetDatabases(t *testing.T) {
 
 func Test_getAccountFromPublication(t *testing.T) {
 	convey.Convey("getAccountFromPublication success case", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
 		bh := newBackgroundExecTest()
 
@@ -1635,8 +1630,6 @@ func Test_getAccountFromPublication(t *testing.T) {
 	})
 
 	convey.Convey("getAccountFromPublication publication not found", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
 		bh := newBackgroundExecTest()
 
@@ -1658,8 +1651,6 @@ func Test_getAccountFromPublication(t *testing.T) {
 	})
 
 	convey.Convey("getAccountFromPublication permission denied", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
 		bh := newBackgroundExecTest()
 
@@ -1684,8 +1675,6 @@ func Test_getAccountFromPublication(t *testing.T) {
 	})
 
 	convey.Convey("getAccountFromPublication with 'all' in account_list", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
 		bh := newBackgroundExecTest()
 
@@ -1960,11 +1949,8 @@ func newDdlBatchForTest(mp *mpool.MPool, records [][]interface{}) *batch.Batch {
 // identifiers must survive the SQL literal boundary and still produce the
 // dependency order consumed by the restore path (issue #26144).
 func TestDataBranchAuditFkDepsEscapesQuotedNames(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
 	pu.SV.SetDefaultValues()

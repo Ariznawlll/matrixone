@@ -33,8 +33,7 @@ import (
 )
 
 func TestCloneViewPlanningRestoresSessionOnError(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := defines.AttachAccountId(context.Background(), 9)
 	compCtx := ses.GetTxnCompileCtx()
 	compCtx.SetExecCtx(&ExecCtx{reqCtx: ctx, ses: ses})

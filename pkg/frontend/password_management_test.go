@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/assert"
 
@@ -51,11 +50,7 @@ func TestReverseBytes(t *testing.T) {
 
 func Test_GetUserPassword(t *testing.T) {
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -90,11 +85,8 @@ func Test_GetUserPassword(t *testing.T) {
 }
 
 func Test_CheckPasswordHistoryRule(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -132,11 +124,8 @@ func Test_CheckPasswordHistoryRule(t *testing.T) {
 }
 
 func Test_CheckPasswordIntervalRule(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -174,11 +163,8 @@ func Test_CheckPasswordIntervalRule(t *testing.T) {
 }
 
 func Test_PasswordVerification(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -337,11 +323,8 @@ func TestPasswordTimeIntervalCheck(t *testing.T) {
 }
 
 func Test_checkPasswordReusePolicy(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()

@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/cespare/xxhash/v2"
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	pb "github.com/matrixorigin/matrixone/pkg/pb/statsinfo"
@@ -27,7 +26,7 @@ import (
 )
 
 func TestPrefixFrequenciesPartialMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	typ := types.T_varchar.ToType()
 	_, err := MakeAgg(mp, AggIdOfIndexPrefixFrequencies, true, typ)

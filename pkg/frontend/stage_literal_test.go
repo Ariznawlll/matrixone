@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect/mysql"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/tree"
 	"github.com/prashantv/gostub"
@@ -88,8 +87,7 @@ func TestCreateStagePersistsExplicitStatus(t *testing.T) {
 		{name: "disabled", status: tree.StageStatus{Exist: true, Option: tree.StageStatusDisabled}, want: "disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ses := newSes(gomock.NewController(t))
-			defer ses.Close()
+			ses := newAuthSession(t)
 			bh := &backgroundExecTest{}
 			bh.init()
 			check, err := getSqlForCheckStage(context.Background(), "stage_status")
@@ -121,10 +119,7 @@ func TestCreateStagePersistsExplicitStatus(t *testing.T) {
 func TestAlterStageLaterUpdateFailureRollsBack(t *testing.T) {
 	for _, badInput := range []bool{false, true} {
 		t.Run(fmt.Sprint(badInput), func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
-			ses := newSes(ctrl)
-			defer ses.Close()
+			ses := newAuthSession(t)
 			ctx := ses.GetTxnHandler().GetTxnCtx()
 			bh := &backgroundExecTest{}
 			bh.init()

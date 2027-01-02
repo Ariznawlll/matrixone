@@ -17,7 +17,6 @@ package aggexec
 import (
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
@@ -31,7 +30,7 @@ func mustParseAggDecimal256(t *testing.T, value string, scale int32) types.Decim
 }
 
 func TestDecimal256MinMax(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.New(types.T_decimal256, 65, 4)
 	values := []types.Decimal256{
 		mustParseAggDecimal256(t, "12.3412", 4),
@@ -74,9 +73,7 @@ func TestDecimal256MinMax(t *testing.T) {
 			require.Equal(t, tc.expect, vector.MustFixedColNoTypeCheck[types.Decimal256](results[0])[0])
 
 			agg.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 		})
 	}
 }

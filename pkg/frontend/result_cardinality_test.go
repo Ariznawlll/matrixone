@@ -19,7 +19,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -402,9 +401,7 @@ func (fs *queryResultFailingWriteFS) Write(context.Context, fileservice.IOVector
 }
 
 func TestSaveBatchReleasesNormalizedVectorsOnWriteError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.limitResultSize = 64
 	ses.SetStmtId(uuid.New())
 
@@ -505,9 +502,7 @@ func TestSaveBatchPersistsBatchLogicalCardinalityForResultScan(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			ses.limitResultSize = 64
 			stmtID := uuid.New()
 			ses.SetStmtId(stmtID)

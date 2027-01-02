@@ -15,7 +15,6 @@
 package aggexec
 
 import (
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"testing"
@@ -30,7 +29,7 @@ func BenchmarkCountDistinctBackport(b *testing.B) {
 			name = "merge-16"
 		}
 		b.Run(name, func(b *testing.B) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(b)
 			vec := vector.NewVec(types.T_int64.ToType())
 			values := make([]int64, rows)
 			groups := make([]uint64, rows)
@@ -86,9 +85,7 @@ func BenchmarkCountDistinctBackport(b *testing.B) {
 				if got := vector.MustFixedColNoTypeCheck[int64](result[0])[0]; got != rows/groupCount {
 					b.Fatalf("distinct count=%d", got)
 				}
-				for _, v := range result {
-					v.Free(mp)
-				}
+				freeAggVectors(mp, result)
 				exec.Free()
 			}
 			b.StopTimer()

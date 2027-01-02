@@ -67,7 +67,7 @@ func TestShowMetaCatalog(t *testing.T) {
 			require.True(t, nativeStatementNeedsAuthorization(stmt))
 			require.NotNil(t, determinePrivilegeSetOfStatement(stmt))
 			ctrl := gomock.NewController(t)
-			ses := newSes(ctrl)
+			ses := newAuthSession(t)
 			t.Cleanup(ses.Close)
 			ses.isInternal = true // Exercise catalog decoding independently of grant lookups.
 			initTestSessionSysVars(ses)
@@ -172,7 +172,7 @@ func TestShowMetaAuthorizedReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 			ctrl := gomock.NewController(t)
-			ses := newSes(ctrl)
+			ses := newAuthSession(t)
 			t.Cleanup(ses.Close)
 			initTestSessionSysVars(ses)
 			ses.sesSysVars.Set("sql_mode", "NO_BACKSLASH_ESCAPES")
@@ -213,7 +213,7 @@ func TestShowMetaUserLiteralModes(t *testing.T) {
 		t.Run("mode="+mode, func(t *testing.T) {
 			ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 			ctrl := gomock.NewController(t)
-			ses := newSes(ctrl)
+			ses := newAuthSession(t)
 			t.Cleanup(ses.Close)
 			initTestSessionSysVars(ses)
 			ses.sesSysVars.Set("sql_mode", mode)
@@ -284,7 +284,7 @@ func TestShowMetaRoleCatalogLiteral(t *testing.T) {
 
 	// Verify InitRole persists exact role bytes matching lookup queries.
 	t.Run("init_role", func(t *testing.T) {
-		ses := newSes(gomock.NewController(t))
+		ses := newAuthSession(t)
 		t.Cleanup(ses.Close)
 		bh := &backgroundExecTest{}
 		bh.init()
@@ -345,7 +345,7 @@ func TestShowMetaRoleCatalogLiteral(t *testing.T) {
 	})
 
 	t.Run("copy_table_privileges", func(t *testing.T) {
-		ses := newSes(gomock.NewController(t))
+		ses := newAuthSession(t)
 		t.Cleanup(ses.Close)
 		bh := &backgroundExecTest{}
 		bh.init()
@@ -369,7 +369,7 @@ func TestShowMetaAccountAdminLiteral(t *testing.T) {
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 	for _, adminName := range []string{"o'brien", `ad\name`, `a"b`} {
 		t.Run(adminName, func(t *testing.T) {
-			ses := newSes(gomock.NewController(t))
+			ses := newAuthSession(t)
 			t.Cleanup(ses.Close)
 			bh := &backgroundExecTest{}
 			bh.init()
@@ -402,7 +402,7 @@ func TestShowMetaAccountAdminLiteral(t *testing.T) {
 
 func TestShowMetaAccountAdminRejectsDoubleQuote(t *testing.T) {
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
-	ses := newSes(gomock.NewController(t))
+	ses := newAuthSession(t)
 	t.Cleanup(ses.Close)
 	bh := &backgroundExecTest{}
 	bh.init()

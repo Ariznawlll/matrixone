@@ -18,14 +18,13 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
 )
 
 func TestHllSketchMarshalAndUnmarshalFromReader(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	sketch, err := makeHllSketch(mp)
 	require.NoError(t, err)
 
@@ -48,7 +47,7 @@ func TestHllSketchMarshalAndUnmarshalFromReader(t *testing.T) {
 }
 
 func TestApproxCountExecFillMergeFlush(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	left := makeApproxCount(mp, 1, types.T_int64.ToType()).(*approxCountExec)
 	right := makeApproxCount(mp, 1, types.T_int64.ToType()).(*approxCountExec)
@@ -90,7 +89,7 @@ func TestApproxCountExecFillMergeFlush(t *testing.T) {
 }
 
 func TestHllAddExecFillMergeFlush(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	left := makeHllAdd(mp, 1, types.T_int64.ToType()).(*hllAddExec)
 	right := makeHllAdd(mp, 1, types.T_int64.ToType()).(*hllAddExec)
@@ -131,7 +130,7 @@ func TestHllAddExecFillMergeFlush(t *testing.T) {
 }
 
 func TestHllMergeExecFillMergeFlush(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	buildSketch := func(values ...int64) []byte {
 		sketch, err := makeHllSketch(mp)

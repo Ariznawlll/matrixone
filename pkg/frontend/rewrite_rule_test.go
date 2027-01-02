@@ -24,7 +24,6 @@ import (
 	"testing/quick"
 	"unicode/utf8"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/require"
 
@@ -39,7 +38,7 @@ import (
 
 func TestPreparedRoleRuleUsesProcedureExecutionMode(t *testing.T) {
 	ctx := context.Background()
-	ses := newTestSession(t, gomock.NewController(t))
+	ses := newTestSession(t)
 	cache := &roleRuleCache{first: map[string]string{"db.t": "select * from db.t"}}
 	ses.ruleCache = cache
 	prepared := &PrepareStmt{roleRules: cache, schedulingSQLMode: "ANSI_QUOTES"}
@@ -455,8 +454,6 @@ func TestRuleCacheDoubleCheckLocking(t *testing.T) {
 }
 
 func TestLoadRuleCacheIncludesSecondaryRoles(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -464,7 +461,7 @@ func TestLoadRuleCacheIncludesSecondaryRoles(t *testing.T) {
 	bhStub := gostub.StubFunc(&NewBackgroundExec, bh)
 	defer bhStub.Reset()
 
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	tenant := &TenantInfo{
 		Tenant:        sysAccountName,
 		User:          "test_rule_user",
@@ -507,8 +504,6 @@ func TestLoadRuleCacheIncludesSecondaryRoles(t *testing.T) {
 }
 
 func TestRoleRuleCacheReturnsParseErrorForConflictingRules(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -516,7 +511,7 @@ func TestRoleRuleCacheReturnsParseErrorForConflictingRules(t *testing.T) {
 	bhStub := gostub.StubFunc(&NewBackgroundExec, bh)
 	defer bhStub.Reset()
 
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	tenant := &TenantInfo{
 		Tenant:        sysAccountName,
 		User:          "test_rule_user",
@@ -566,8 +561,6 @@ func TestRoleRuleCacheRetainsCaseSensitiveTargets(t *testing.T) {
 }
 
 func TestRewriteSQLPropagatesRuleCacheLoadError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -575,7 +568,7 @@ func TestRewriteSQLPropagatesRuleCacheLoadError(t *testing.T) {
 	bhStub := gostub.StubFunc(&NewBackgroundExec, bh)
 	defer bhStub.Reset()
 
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	tenant := &TenantInfo{
 		Tenant:        sysAccountName,
 		User:          "test_rule_user",
@@ -599,8 +592,7 @@ func TestRewriteSQLPropagatesRuleCacheLoadError(t *testing.T) {
 }
 
 func TestRewriteSQLStatementInputPreservesSource(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := context.Background()
 	role := &rewritePolicySnapshot{enabled: true, sessionEnabled: true,
 		roleRules: &roleRuleCache{first: map[string]string{"db.t": "select id from db.t where id = 1"}}}
@@ -659,8 +651,7 @@ func TestRewriteSQLMaterializesPolicyPerStatement(t *testing.T) {
 	ctx := context.Background()
 	newSession := func(t *testing.T, roleRule, sessionRule string) *Session {
 		t.Helper()
-		ctrl := gomock.NewController(t)
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		ses.rewriteEnabled.Store(true)
 		if sessionRule != "" {
 			require.NoError(t, ses.SetSessionSysVar(ctx, "remap_rewrites",
@@ -689,7 +680,7 @@ func TestRewriteSQLMaterializesPolicyPerStatement(t *testing.T) {
 		input.genHash()
 		got, err := rewriteSQLStatementInput(ctx, ses, input)
 		require.NoError(t, err)
-		ec := newTestExecCtx(ctx, gomock.NewController(t))
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses, ec.input = ses, got
 		cws, err := GetComputationWrapper(ec, "db", "dump", nil, ses.GetProc(), ses)
 		require.NoError(t, err)
@@ -849,8 +840,7 @@ func TestRewriteSQLMaterializesPolicyPerStatement(t *testing.T) {
 func TestRewritePolicySnapshotUsesCurrentSQLModeAndFrozenEnablement(t *testing.T) {
 	stubSeededRoleRuleCache(t)
 	ctx := context.Background()
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.rewriteEnabled.Store(true)
 	ses.ruleCache = &roleRuleCache{}
 	require.NoError(t, ses.SetSessionSysVar(ctx, "remap_rewrites", `{"remapdb":{"src":"dst"}}`))
@@ -929,8 +919,6 @@ func TestValidateRewriteRuleSQL(t *testing.T) {
 }
 
 func TestHandleAlterRoleAddRuleRejectsInvalidRuleSQLBeforeWriting(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -939,7 +927,7 @@ func TestHandleAlterRoleAddRuleRejectsInvalidRuleSQLBeforeWriting(t *testing.T) 
 	defer bhStub.Reset()
 
 	ctx := context.Background()
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	execCtx := &ExecCtx{reqCtx: ctx, ses: ses}
 
 	roleSQL, err := getSqlForRoleIdOfRole(ctx, "role10")
@@ -1241,8 +1229,6 @@ func TestFormatRewriteHintChains(t *testing.T) {
 }
 
 func TestHandleAlterRoleAddRuleWritesValidRuleAndInvalidatesCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -1251,7 +1237,7 @@ func TestHandleAlterRoleAddRuleWritesValidRuleAndInvalidatesCache(t *testing.T) 
 	defer bhStub.Reset()
 
 	ctx := context.Background()
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	ses.ruleCache = &roleRuleCache{first: map[string]string{"db1.t1": "select old_a from db1.t1"}}
 	execCtx := &ExecCtx{reqCtx: ctx, ses: ses}
 
@@ -1294,8 +1280,6 @@ func TestHandleAlterRoleAddRuleWritesValidRuleAndInvalidatesCache(t *testing.T) 
 }
 
 func TestHandleAlterRoleAddRuleRejectsNonSelectRuleSQLBeforeWriting(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -1304,7 +1288,7 @@ func TestHandleAlterRoleAddRuleRejectsNonSelectRuleSQLBeforeWriting(t *testing.T
 	defer bhStub.Reset()
 
 	ctx := context.Background()
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	execCtx := &ExecCtx{reqCtx: ctx, ses: ses}
 
 	roleSQL, err := getSqlForRoleIdOfRole(ctx, "role10")
@@ -1862,8 +1846,7 @@ func TestRewriteRuleSelectClauseWithNamedWindowNotMergeable(t *testing.T) {
 }
 
 func TestUseAccountRoleRulesUseLoginCatalog(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: sysAccountName, User: dumpName, UserID: dumpID, DefaultRole: moAdminRoleName, DefaultRoleID: moAdminRoleID})
 	ses.executionAccount.Store(&executionAccount{id: 42, name: "ua"})
 	ses.SetAccountId(42)

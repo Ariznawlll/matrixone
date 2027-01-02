@@ -25,7 +25,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/matrixorigin/matrixone/pkg/pb/plan"
@@ -33,7 +32,7 @@ import (
 )
 
 func TestGroupConcatH0OrderedSpillAndCancellation(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 100,
 		argTypes: []types.Type{
@@ -94,7 +93,7 @@ func TestGroupConcatH0OrderedSpillAndCancellation(t *testing.T) {
 }
 
 func TestGroupConcatGroupedOrderedSpillKeepsGroupAddressing(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 100,
 		argTypes: []types.Type{
@@ -136,7 +135,7 @@ func TestGroupConcatGroupedOrderedSpillKeepsGroupAddressing(t *testing.T) {
 }
 
 func TestGroupConcatEnumOrderPayloadUsesFixedWidthStorage(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	vec := vector.NewVec(types.T_enum.ToType())
 	require.NoError(t, vector.AppendFixed(vec, types.Enum(2), false, mp))
 	data := groupConcatFieldBytes(vec, 0, types.T_enum.ToType())
@@ -146,7 +145,7 @@ func TestGroupConcatEnumOrderPayloadUsesFixedWidthStorage(t *testing.T) {
 }
 
 func TestGroupConcatH0SpillBoundaries(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 101,
 		argTypes: []types.Type{
@@ -214,7 +213,7 @@ func TestGroupConcatH0SpillBoundaries(t *testing.T) {
 }
 
 func TestGroupConcatSpillWatermarkExcludesRunMetadata(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 102,
 		argTypes: []types.Type{
@@ -256,7 +255,7 @@ func TestGroupConcatSpillWatermarkExcludesRunMetadata(t *testing.T) {
 }
 
 func TestGroupConcatInputSpillBoundsRunsAndWriteAmplification(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 103,
 		argTypes: []types.Type{
@@ -324,7 +323,7 @@ func TestGroupConcatInputSpillBoundsRunsAndWriteAmplification(t *testing.T) {
 }
 
 func TestGroupConcatGroupedDistinctSpillAndCancellation(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     97,
 		distinct:  true,
@@ -404,7 +403,7 @@ func TestGroupConcatDistinctUsesStringCollation(t *testing.T) {
 		{name: "ordered_spill", ordered: true, spill: true, want: "a,B"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			textType := types.T_varchar.ToType()
 			textType.Charset = types.CharsetUTF8
 			info := multiAggInfo{aggID: 97, distinct: true, argTypes: []types.Type{textType}, retType: types.T_text.ToType(), emptyNull: true}
@@ -442,9 +441,7 @@ func TestGroupConcatDistinctUsesStringCollation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, string(result[0].GetBytesAt(0)))
 			result[0].Free(mp)
-			for _, vec := range vectors {
-				vec.Free(mp)
-			}
+			freeAggVectors(mp, vectors)
 			exec.Free()
 			require.Zero(t, mp.CurrNB())
 		})
@@ -452,7 +449,7 @@ func TestGroupConcatDistinctUsesStringCollation(t *testing.T) {
 }
 
 func TestGroupConcatDistinctCollationAndNumericTuple(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	textType := types.T_varchar.ToType()
 	textType.Charset = types.CharsetUTF8
 	info := multiAggInfo{aggID: 97, distinct: true, argTypes: []types.Type{textType, types.T_float64.ToType()}, retType: types.T_text.ToType(), emptyNull: true}
@@ -473,7 +470,7 @@ func TestGroupConcatDistinctCollationAndNumericTuple(t *testing.T) {
 }
 
 func TestGroupConcatSpillCompactsFanIn(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     98,
 		argTypes:  []types.Type{types.T_varchar.ToType(), types.T_varchar.ToType()},
@@ -546,7 +543,7 @@ func TestReadGroupConcatRunEntryRejectsTruncatedData(t *testing.T) {
 }
 
 func TestGroupConcatDistinctAndHelpers(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     88,
 		distinct:  true,
@@ -588,7 +585,7 @@ func TestGroupConcatDistinctAndHelpers(t *testing.T) {
 }
 
 func TestGroupConcatDistinctMergeError(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     89,
 		distinct:  true,
@@ -617,7 +614,7 @@ func TestGroupConcatDistinctMergeError(t *testing.T) {
 }
 
 func TestGroupConcatOrderByMultipleArguments(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 90,
 		argTypes: []types.Type{
@@ -661,7 +658,7 @@ func TestGroupConcatOrderByMultipleArguments(t *testing.T) {
 }
 
 func TestGroupConcatOrderByMultipleKeysAndNullPlacement(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 91,
 		argTypes: []types.Type{
@@ -711,7 +708,7 @@ func TestGroupConcatOrderByMultipleKeysAndNullPlacement(t *testing.T) {
 }
 
 func TestGroupConcatOrderedDistinctSortsBeforeDedup(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:    92,
 		distinct: true,
@@ -755,7 +752,7 @@ func TestGroupConcatOrderedDistinctSortsBeforeDedup(t *testing.T) {
 }
 
 func TestGroupConcatOrderedDistinctKeepsOneCandidatePerTuple(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     96,
 		distinct:  true,
@@ -801,7 +798,7 @@ func TestGroupConcatOrderedDistinctKeepsOneCandidatePerTuple(t *testing.T) {
 }
 
 func TestGroupConcatOrderedDistinctCanMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     93,
 		distinct:  true,
@@ -841,7 +838,7 @@ func TestGroupConcatOrderedDistinctCanMerge(t *testing.T) {
 }
 
 func TestGroupConcatOrderConfigValidationAndReturnType(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID: 94,
 		argTypes: []types.Type{
@@ -911,7 +908,7 @@ func TestGroupConcatOrderConfigValidationAndReturnType(t *testing.T) {
 }
 
 func TestGroupConcatCutDiagnostics(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 	info := multiAggInfo{
 		aggID:     90,
@@ -946,7 +943,7 @@ func TestGroupConcatCutDiagnostics(t *testing.T) {
 func TestGroupConcatOrderedDistinctCutDiagnostics(t *testing.T) {
 	for _, runs := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("runs=%d", runs), func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 			info := multiAggInfo{
 				aggID:     92,
@@ -999,7 +996,7 @@ func TestGroupConcatOrderedDistinctCutDiagnostics(t *testing.T) {
 }
 
 func TestGroupConcatOrderedMaxLen(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     96,
 		argTypes:  []types.Type{types.T_varchar.ToType(), types.T_int64.ToType()},
@@ -1035,7 +1032,7 @@ func TestGroupConcatOrderedMaxLen(t *testing.T) {
 }
 
 func TestGroupConcatMaxLen(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     90,
 		argTypes:  []types.Type{types.T_varchar.ToType()},
@@ -1060,7 +1057,7 @@ func TestGroupConcatMaxLen(t *testing.T) {
 }
 
 func TestGroupConcatMaxLenCanTruncateSeparator(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     91,
 		argTypes:  []types.Type{types.T_varchar.ToType()},
@@ -1085,7 +1082,7 @@ func TestGroupConcatMaxLenCanTruncateSeparator(t *testing.T) {
 }
 
 func TestGroupConcatMaxLenKeepsTextWellFormed(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     92,
 		argTypes:  []types.Type{types.T_varchar.ToType()},
@@ -1121,7 +1118,7 @@ func TestGroupConcatMaxLenStopsAfterTruncatedUTF8Argument(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			argTypes := []types.Type{
 				types.T_varchar.ToType(),
 				types.T_varchar.ToType(),
@@ -1199,7 +1196,7 @@ func TestGroupConcatMaxLenStopsAfterTruncatedUTF8Argument(t *testing.T) {
 }
 
 func TestGroupConcatMaxLenStopsAfterTruncatedSeparator(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     93,
 		argTypes:  []types.Type{types.T_varchar.ToType()},
@@ -1235,7 +1232,7 @@ func TestGroupConcatOrderedPayloadValidation(t *testing.T) {
 	})
 
 	t.Run("invalid order fields release vectors", func(t *testing.T) {
-		mp := mpool.MustNewZero()
+		mp := newAggTestPool(t)
 		info := multiAggInfo{
 			aggID:     95,
 			argTypes:  []types.Type{types.T_varchar.ToType(), types.T_int64.ToType()},

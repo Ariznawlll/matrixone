@@ -55,7 +55,7 @@ func maxByInputs(t *testing.T, mp *mpool.MPool, values []string, nullValue map[i
 }
 
 func TestMaxByCompactsReplacedVarlenaState(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_int64.ToType()}
 	exec := makeMaxByExec(mp, 7004, false, params).(*maxByExec)
 	require.NoError(t, exec.GroupGrow(1))
@@ -81,7 +81,7 @@ func TestMaxByCompactsReplacedVarlenaState(t *testing.T) {
 }
 
 func TestCompactMaxByStateVectorPreservesAllocationOwner(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	registry, err := mpool.NewAllocationAccountRegistry(1, 8)
 	require.NoError(t, err)
 	account, err := registry.Open(8 << 20)
@@ -129,7 +129,7 @@ func TestCompactMaxByStateVectorPreservesAllocationOwner(t *testing.T) {
 }
 
 func TestMaxByTracksManyGroupVarlenaUsageIncrementally(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_int64.ToType()}
 	exec := makeMaxByExec(mp, 7012, false, params).(*maxByExec)
 	require.NoError(t, exec.GroupGrow(AggBatchSize))
@@ -173,7 +173,7 @@ func TestMaxByTracksManyGroupVarlenaUsageIncrementally(t *testing.T) {
 }
 
 func BenchmarkMaxByManyGroupsRepeatedWinners(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_int64.ToType()}
 	exec := makeMaxByExec(mp, 7013, false, params).(*maxByExec)
 	if err := exec.GroupGrow(AggBatchSize); err != nil {
@@ -230,14 +230,10 @@ func BenchmarkMaxByManyGroupsRepeatedWinners(b *testing.B) {
 }
 
 func TestMaxByNullContractAndDeterministicMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_varchar.ToType()}
 	inputs := maxByInputs(t, mp, []string{"ignored", "older"}, map[int]bool{0: true}, []int64{10, 9}, []string{"z", "a"})
-	defer func() {
-		for _, input := range inputs {
-			input.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, inputs)
 
 	keepNull := makeMaxByExec(mp, 7001, false, params).(*maxByExec)
 	require.NoError(t, keepNull.GroupGrow(1))
@@ -259,9 +255,7 @@ func TestMaxByNullContractAndDeterministicMerge(t *testing.T) {
 	rightInput := maxByInputs(t, mp, []string{"beta"}, nil, []int64{10}, []string{"same"})
 	defer func() {
 		for _, list := range [][]*vector.Vector{leftInput, rightInput} {
-			for _, input := range list {
-				input.Free(mp)
-			}
+			freeAggVectors(mp, list)
 		}
 	}()
 	left := makeMaxByExec(mp, 7003, false, params).(*maxByExec)
@@ -286,16 +280,14 @@ func TestMaxByNullContractAndDeterministicMerge(t *testing.T) {
 }
 
 func TestMaxByMergeIsCommutativeAndAssociative(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_varchar.ToType()}
 	inputs := []*vector.Vector(nil)
 	for _, candidate := range []string{"alpha", "gamma", "beta"} {
 		inputs = append(inputs, maxByInputs(t, mp, []string{candidate}, nil, []int64{10}, []string{"same"})...)
 	}
 	defer func() {
-		for _, input := range inputs {
-			input.Free(mp)
-		}
+		freeAggVectors(mp, inputs)
 		require.Zero(t, mp.CurrNB())
 	}()
 
@@ -341,7 +333,7 @@ func TestMaxByMergeIsCommutativeAndAssociative(t *testing.T) {
 }
 
 func TestMaxByRejectsIncompatibleMergeAndArity(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_varchar.ToType()}
 	left := makeMaxByExec(mp, 7007, false, params).(*maxByExec)
 	right := makeMaxByExec(mp, 7008, true, params).(*maxByExec)
@@ -368,9 +360,7 @@ func TestMaxByOOMDoesNotPublishMixedWinner(t *testing.T) {
 		[]string{strings.Repeat("v", 400<<10)}, nil, []int64{2}, []string{strings.Repeat("t", 400<<10)})
 	defer func() {
 		for _, list := range [][]*vector.Vector{old, candidate} {
-			for _, input := range list {
-				input.Free(mp)
-			}
+			freeAggVectors(mp, list)
 		}
 		exec.Free()
 		require.Zero(t, mp.CurrNB())
@@ -385,7 +375,7 @@ func TestMaxByOOMDoesNotPublishMixedWinner(t *testing.T) {
 }
 
 func TestMaxByComparisonCoversSupportedOrderTypes(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	assertMaxByFixedCompare(t, mp, types.T_bool.ToType(), false, true)
 	assertMaxByFixedCompare(t, mp, types.T_int8.ToType(), int8(1), int8(2))
 	assertMaxByFixedCompare(t, mp, types.T_int16.ToType(), int16(1), int16(2))
@@ -434,7 +424,7 @@ func TestMaxByComparisonCoversSupportedOrderTypes(t *testing.T) {
 }
 
 func TestMaxByNullableAndNaNComparison(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	a := vector.NewVec(types.T_varchar.ToType())
 	b := vector.NewVec(types.T_varchar.ToType())
 	defer func() {
@@ -464,7 +454,7 @@ func TestMaxByNullableAndNaNComparison(t *testing.T) {
 }
 
 func TestMaxByFillAndMergeSkipBranches(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	params := []types.Type{types.T_varchar.ToType(), types.T_int64.ToType(), types.T_varchar.ToType()}
 	exec := makeMaxByExec(mp, 7010, false, params).(*maxByExec)
 	other := makeMaxByExec(mp, 7010, false, params).(*maxByExec)
@@ -477,9 +467,7 @@ func TestMaxByFillAndMergeSkipBranches(t *testing.T) {
 	require.NoError(t, exec.SetExtraInformation(nil, 0))
 	require.ErrorContains(t, exec.BatchFill(0, nil, nil), "three input vectors")
 	require.Panics(t, func() { makeMaxByExec(mp, 7011, false, nil) })
-	for _, input := range inputs {
-		input.Free(mp)
-	}
+	freeAggVectors(mp, inputs)
 	exec.Free()
 	other.Free()
 	require.Zero(t, mp.CurrNB())

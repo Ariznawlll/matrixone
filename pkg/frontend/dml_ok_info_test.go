@@ -21,7 +21,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect/mysql"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/tree"
@@ -31,8 +30,7 @@ import (
 )
 
 func TestDMLInfoOKPacket(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	ioSession, err := NewIOSession(&prepareResponseCaptureConn{}, getPu(""), "")
 	require.NoError(t, err)
 	proto := NewMysqlClientProtocol("", 42, ioSession, 1024, getPu("").SV)
@@ -90,8 +88,7 @@ func TestDMLInfoOKPacket(t *testing.T) {
 }
 
 func TestDMLInfoOKPacketWithUncappedWarnings(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	wire := &prepareResponseCaptureConn{}
 	ioSession, err := NewIOSession(wire, getPu(""), "")
 	require.NoError(t, err)
@@ -129,8 +126,7 @@ func TestDMLInfoOKPacketWithUncappedWarnings(t *testing.T) {
 }
 
 func TestClientUpdateCounts(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	tcc := ses.GetTxnCompileCtx()
 	ctx := t.Context()
 

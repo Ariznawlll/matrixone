@@ -19,7 +19,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/pb/plan"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/btree"
@@ -58,9 +57,7 @@ func TestPlanPrivilegeCoverageIsPerObject(t *testing.T) {
 		{"global all", privilegeTipsArray{source, target}, []grant{{typ: PrivilegeTypeTableAll, level: privilegeLevelStarStar}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 			cache := ses.GetPrivilegeCache()
 			cache.grantRoleID = 5
@@ -106,9 +103,7 @@ func TestPlanPrivilegeCoverageIsPerObject(t *testing.T) {
 }
 
 func TestEmptyPlanPrivilegeTipsCannotAuthorize(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	priv := &privilege{objType: objectTypeTable}
 	convertPrivilegeTipsToPrivilege(priv, nil)
@@ -142,9 +137,7 @@ func TestPlanPrivilegeCoverageRespectsLightGuards(t *testing.T) {
 		{"cluster target remains denied", "", privilegeTipsArray{source, clusterTarget}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 			ses.SetFromRealUser(true)
 			ses.GetTxnCompileCtx().SetExecCtx(&ExecCtx{reqCtx: t.Context(), ses: ses, protectedPolicyLoaded: true, protectedPolicyRaw: tc.policy})
@@ -185,9 +178,7 @@ func TestPlanPrivilegeCoverageRespectsLightGuards(t *testing.T) {
 }
 
 func TestPlanPrivilegeCoverageFailsClosedOnCatalogError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -210,9 +201,7 @@ func TestPlanPrivilegeCoverageFailsClosedOnCatalogError(t *testing.T) {
 }
 
 func TestPlanPrivilegeCoverageCanceledPolicyFailsClosed(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	ses.SetFromRealUser(true)
 	ses.GetTxnCompileCtx().SetExecCtx(&ExecCtx{reqCtx: t.Context(), ses: ses, protectedPolicyLoaded: true})
@@ -271,9 +260,7 @@ func TestIndexTransactionOwnershipUsesTheMatchingRoleAndTable(t *testing.T) {
 		{name: "different table", owner: transactionTableOwner{roleID: 5, database: "db", table: "other"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 			bh := &backgroundExecTest{}
 			bh.init()

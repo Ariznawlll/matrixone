@@ -15,10 +15,8 @@
 package frontend
 
 import (
-	"context"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/matrixorigin/matrixone/pkg/catalog"
@@ -82,11 +80,7 @@ func Test_verifyAccountCanOperateClusterTable(t *testing.T) {
 func Test_verifyLightPrivilege(t *testing.T) {
 	catalog.SetupDefines("")
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	sys := &TenantInfo{
 		Tenant: sysAccountName,
@@ -153,11 +147,8 @@ func Test_verifyLightPrivilege(t *testing.T) {
 }
 
 func Test_moctrl(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	sys := &TenantInfo{
 		Tenant: sysAccountName,
@@ -226,11 +217,4 @@ func Test_hasMoCtrl(t *testing.T) {
 		},
 	})
 	assert.True(t, ret)
-}
-
-func newTestExecCtx(ctx context.Context, ctrl *gomock.Controller) *ExecCtx {
-	ret := &ExecCtx{
-		reqCtx: ctx,
-	}
-	return ret
 }

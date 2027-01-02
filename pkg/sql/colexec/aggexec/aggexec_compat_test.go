@@ -18,17 +18,13 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGroupConcatIntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	info := multiAggInfo{
 		aggID:     AggIdOfGroupConcat,
@@ -66,10 +62,7 @@ func TestGroupConcatIntermediateRoundTrip(t *testing.T) {
 }
 
 func TestOrderedGroupConcatIntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	info := multiAggInfo{
 		aggID:     AggIdOfGroupConcat,
@@ -115,10 +108,7 @@ func TestOrderedGroupConcatIntermediateRoundTrip(t *testing.T) {
 }
 
 func TestJsonObjectAggIntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	info := multiAggInfo{
 		aggID:     AggIdOfJsonObjectAgg,
@@ -159,10 +149,7 @@ func TestJsonObjectAggIntermediateRoundTrip(t *testing.T) {
 }
 
 func TestMedianIntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, false, types.T_int64.ToType())
 	require.NoError(t, err)

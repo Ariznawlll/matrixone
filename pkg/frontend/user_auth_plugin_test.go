@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
@@ -27,8 +26,7 @@ import (
 )
 
 func TestApplyUserDDLPlugins(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	for _, tc := range []struct {
 		name                 string
 		options              string
@@ -79,8 +77,7 @@ func TestApplyUserDDLPlugins(t *testing.T) {
 }
 
 func TestUserPluginLogPaths(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	const sql = "alter user u identified with caching_sha2_password by 'test-value'"
 	const safe = "alter user u identified with caching_sha2_password by '******'"
 	require.Equal(t, safe, redactUserSQLForLogging(ses, sql))
@@ -91,8 +88,7 @@ func TestUserPluginLogPaths(t *testing.T) {
 }
 
 func TestUserDDLPrepareDiagnostic(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	execCtx := &ExecCtx{reqCtx: t.Context(), ses: ses}
 	defer execCtx.Close()
 	for _, sql := range []string{

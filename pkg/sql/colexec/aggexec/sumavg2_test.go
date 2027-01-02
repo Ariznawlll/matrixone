@@ -28,8 +28,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildDecimal256Vector(t *testing.T, mp *mpool.MPool, typ types.Type, nulls []bool, values []types.Decimal256) *vector.Vector {
+func buildDecimal256Vector(t *testing.T, mp *mpool.MPool, typ types.Type, nulls []bool, values []types.Decimal256) (result *vector.Vector) {
+	t.Helper()
 	vec := vector.NewVec(typ)
+	defer func() {
+		if result == nil {
+			vec.Free(mp)
+		}
+	}()
 	for i, value := range values {
 		isNull := len(nulls) > 0 && nulls[i]
 		require.NoError(t, vector.AppendFixed(vec, value, isNull, mp))
@@ -88,8 +94,8 @@ func buildNumericTestDataVecs(t *testing.T, mp *mpool.MPool) ([]types.Type, []*v
 		typs[i].Scale = 0
 	}
 
-	vecs := make([]*vector.Vector, 8)
-	nvecs := make([]*vector.Vector, 8)
+	vecs := newAggInputs(t, mp, len(typs))
+	nvecs := newAggInputs(t, mp, len(typs))
 	vecs[0] = testutil.NewInt8Vector(10, typs[0], mp, false, nil, int8s[:10])
 	nvecs[0] = testutil.NewInt8Vector(10, typs[0], mp, false, nulls, int8s[2:])
 	vecs[1] = testutil.NewInt32Vector(10, typs[1], mp, false, nil, int32s[:10])
@@ -172,19 +178,11 @@ func requireSingleAggResultEqual(t *testing.T, mp *mpool.MPool, left, right AggF
 
 	leftResults, err := left.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, result := range leftResults {
-			result.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, leftResults)
 
 	rightResults, err := right.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, result := range rightResults {
-			result.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, rightResults)
 
 	require.Len(t, leftResults, 1)
 	require.Len(t, rightResults, 1)
@@ -276,7 +274,7 @@ func TestAvgDistinct(t *testing.T) {
 }
 
 func TestSumAvgBulkFillPreservesBatchFillOverflowSemantics(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.T_int64.ToType()
 	seed := testutil.NewInt64Vector(1, typ, mp, false, nil, []int64{math.MaxInt64 - 1})
 	delta := testutil.NewInt64Vector(3, typ, mp, false, nil, []int64{1, 1, -2})
@@ -340,7 +338,7 @@ func TestSumDecimal256EnforcesDeclaredPrecision(t *testing.T) {
 		{name: "distinct overflow", values: []types.Decimal256{maxValue, one}, distinct: true, wantErr: "beyond the range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			vec := buildDecimal256Vector(t, mp, param, nil, tc.values)
 			defer vec.Free(mp)
 
@@ -358,11 +356,7 @@ func TestSumDecimal256EnforcesDeclaredPrecision(t *testing.T) {
 			}
 
 			results, err := exec.Flush()
-			defer func() {
-				for _, result := range results {
-					result.Free(mp)
-				}
-			}()
+			defer freeAggVectors(mp, results)
 			if tc.wantErr != "" {
 				require.Nil(t, results)
 				require.ErrorContains(t, err, tc.wantErr)
@@ -393,7 +387,7 @@ func TestSumDecimal256PreservesNullAndEmptyGroups(t *testing.T) {
 		{name: "distinct empty", distinct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			vec := buildDecimal256Vector(t, mp, param, tc.nulls, tc.values)
 			defer vec.Free(mp)
 			exec := makeSumAvgExec(mp, true, AggIdOfSum, tc.distinct, param)
@@ -402,11 +396,7 @@ func TestSumDecimal256PreservesNullAndEmptyGroups(t *testing.T) {
 			require.NoError(t, exec.BulkFill(0, []*vector.Vector{vec}))
 
 			results, err := exec.Flush()
-			defer func() {
-				for _, result := range results {
-					result.Free(mp)
-				}
-			}()
+			defer freeAggVectors(mp, results)
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			require.True(t, results[0].IsNull(0))
@@ -422,7 +412,7 @@ func TestSumDecimal256PrecisionChecksAllGroups(t *testing.T) {
 	require.NoError(t, err)
 	one := types.Decimal256FromInt64(1)
 
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	vec := buildDecimal256Vector(t, mp, param, nil, []types.Decimal256{maxValue, maxValue, one})
 	defer vec.Free(mp)
 	exec := makeSumAvgExec(mp, true, AggIdOfSum, false, param)
@@ -449,7 +439,7 @@ func TestSumDecimal256FlushErrorReleasesResultsAcrossChunks(t *testing.T) {
 			name = "distinct"
 		}
 		t.Run(name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			baseline := mp.CurrNB()
 			defer func() {
 				require.Equal(t, baseline, mp.CurrNB())
@@ -469,11 +459,7 @@ func TestSumDecimal256FlushErrorReleasesResultsAcrossChunks(t *testing.T) {
 			}, []*vector.Vector{vec}))
 
 			results, err := exec.Flush()
-			defer func(results []*vector.Vector) {
-				for _, result := range results {
-					result.Free(mp)
-				}
-			}(results)
+			defer freeAggVectors(mp, results)
 			require.Nil(t, results)
 			require.ErrorContains(t, err, "beyond the range")
 		})
@@ -500,7 +486,7 @@ func TestSumDecimal256WideIntermediateRoundTrip(t *testing.T) {
 		{name: "distinct chunk", distinct: true, chunk: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			baseline := mp.CurrNB()
 			defer func() {
 				require.Equal(t, baseline, mp.CurrNB())
@@ -549,11 +535,7 @@ func TestSumDecimal256WideIntermediateRoundTrip(t *testing.T) {
 					}
 
 					results, err := destination.Flush()
-					defer func(results []*vector.Vector) {
-						for _, result := range results {
-							result.Free(mp)
-						}
-					}(results)
+					defer freeAggVectors(mp, results)
 					if cancel {
 						require.NoError(t, err)
 						require.Len(t, results, 1)
@@ -580,7 +562,7 @@ func TestSumDecimal256EnforcesDeclaredPrecisionAtScale(t *testing.T) {
 	unitValue, err := types.ParseDecimal256("0."+strings.Repeat("0", int(scale)-1)+"1", width, scale)
 	require.NoError(t, err)
 
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	vec := buildDecimal256Vector(t, mp, param, nil, []types.Decimal256{maxValue, unitValue})
 	defer vec.Free(mp)
 	exec := makeSumAvgExec(mp, true, AggIdOfSum, false, param)
@@ -612,10 +594,10 @@ func TestSumDecimal256PrecisionCheckedAfterMerge(t *testing.T) {
 		{name: "later cancellation remains valid", cancel: true, want: maxText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			leftVec := buildDecimal256Vector(t, mp, param, nil, []types.Decimal256{maxValue})
-			rightVec := buildDecimal256Vector(t, mp, param, nil, []types.Decimal256{one})
 			defer leftVec.Free(mp)
+			rightVec := buildDecimal256Vector(t, mp, param, nil, []types.Decimal256{one})
 			defer rightVec.Free(mp)
 
 			left := makeSumAvgExec(mp, true, AggIdOfSum, false, param)
@@ -635,11 +617,7 @@ func TestSumDecimal256PrecisionCheckedAfterMerge(t *testing.T) {
 			}
 
 			results, err := left.Flush()
-			defer func() {
-				for _, result := range results {
-					result.Free(mp)
-				}
-			}()
+			defer freeAggVectors(mp, results)
 			if tc.wantErr != "" {
 				require.Nil(t, results)
 				require.ErrorContains(t, err, tc.wantErr)
@@ -656,7 +634,7 @@ func TestSumDecimal256PrecisionCheckedAfterMerge(t *testing.T) {
 }
 
 func TestSumAvgDecimal256BulkFillPreservesBatchFillOverflowSemantics(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.New(types.T_decimal256, 76, 0)
 	one := types.Decimal256FromInt64(1)
 	two := types.Decimal256FromInt64(2)
@@ -670,8 +648,8 @@ func TestSumAvgDecimal256BulkFillPreservesBatchFillOverflowSemantics(t *testing.
 	require.NoError(t, err)
 
 	seed := buildDecimal256Vector(t, mp, typ, nil, []types.Decimal256{seedVal})
-	delta := buildDecimal256Vector(t, mp, typ, nil, []types.Decimal256{one, one, two.Minus()})
 	defer seed.Free(mp)
+	delta := buildDecimal256Vector(t, mp, typ, nil, []types.Decimal256{one, one, two.Minus()})
 	defer delta.Free(mp)
 
 	testCases := []struct {
@@ -711,7 +689,7 @@ func TestSumAvgDecimal256BulkFillPreservesBatchFillOverflowSemantics(t *testing.
 }
 
 func TestSumAvgBulkFillIntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typs, vecs, nvecs := buildNumericTestDataVecs(t, mp)
 
 	testCases := []struct {
@@ -754,9 +732,7 @@ func TestSumAvgBulkFillIntermediateRoundTrip(t *testing.T) {
 				require.Len(t, results, 1)
 				require.NoError(t, tc.expected.expected.checkVecAt(results[0], 0))
 
-				for _, result := range results {
-					result.Free(mp)
-				}
+				freeAggVectors(mp, results)
 				left.Free()
 				right.Free()
 				restoredLeft.Free()
@@ -859,9 +835,7 @@ func TestSumAvgBigIntOverflowUsesDecimal128State(t *testing.T) {
 			require.Equal(t, want, got)
 
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			tc.vec.Free(mp)
 			require.Equal(t, curNB, mp.CurrNB())
 		})
@@ -942,9 +916,7 @@ func TestSumAvgDistinctBigIntOverflowUsesDecimal128State(t *testing.T) {
 			require.Equal(t, want, got)
 
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			tc.vec.Free(mp)
 			require.Equal(t, curNB, mp.CurrNB())
 		})
@@ -994,9 +966,7 @@ func TestAvgBigIntColumnScaleMinusOneUsesDecimalScaleZero(t *testing.T) {
 			require.Equal(t, want, got)
 
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			tc.vec.Free(mp)
 			require.Equal(t, curNB, mp.CurrNB())
 		})
@@ -1054,9 +1024,7 @@ func TestSumBigIntMergeOverflowUsesDecimal128State(t *testing.T) {
 
 			left.Free()
 			right.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			tc.vec1.Free(mp)
 			tc.vec2.Free(mp)
 			require.Equal(t, curNB, mp.CurrNB())
@@ -1068,7 +1036,7 @@ func testSumAvg(t *testing.T,
 	makeSumAvgExec func(t *testing.T, mp *mpool.MPool, typ types.Type) AggFuncExec,
 	expected *expectedSumAvg) {
 
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typs, vecs, nvecs := buildNumericTestDataVecs(t, mp)
 
 	t.Run("BulkFill", func(t *testing.T) {
@@ -1086,9 +1054,7 @@ func testSumAvg(t *testing.T,
 			require.NoError(t, expected.expected.checkVecAt(results[0], 0))
 
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			require.Equal(t, curNB, mp.CurrNB())
 		}
 	})
@@ -1108,9 +1074,7 @@ func testSumAvg(t *testing.T,
 
 			require.NoError(t, expected.expected.checkVecAt(results[0], 0))
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			require.Equal(t, curNB, mp.CurrNB())
 		}
 	})
@@ -1131,9 +1095,7 @@ func testSumAvg(t *testing.T,
 			require.NoError(t, checkVecAll(results[0], expected.b2[:]))
 
 			exec.Free()
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			require.Equal(t, curNB, mp.CurrNB())
 		}
 	})
@@ -1166,9 +1128,7 @@ func testSumAvg(t *testing.T,
 			require.Equal(t, 3616, results[2].Length())
 			require.NoError(t, expected.expected20k.checkVecSum(results))
 
-			for _, result := range results {
-				result.Free(mp)
-			}
+			freeAggVectors(mp, results)
 			exec.Free()
 			require.Equal(t, curNB, mp.CurrNB())
 		}

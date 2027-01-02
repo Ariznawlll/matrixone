@@ -1,5 +1,6 @@
 # Approximate seconds for long top-level tests, rounded from successful roots
 # in 4.2-dev runs 51887648900, 51899513360 and the local race replay.
+# TestShowMetaWire uses the median of 13 standalone 4.2-dev batches on 2027-01-02.
 # Only affects scheduling. Unlisted tests still run with a default weight.
 pkg/embed	TestAlterCheckColdCN	15
 pkg/embed	TestAlterCheckCopyPartitionRenameSameInstance	46
@@ -37,6 +38,7 @@ pkg/embed	TestOversizeWALCommitRollsBackOverMySQL	14
 pkg/embed	TestPitrRecoveryWindowMatchesRestore	15
 pkg/embed	TestSQLFileAccessTenantStageCDC	146
 pkg/embed	TestSetTimestampSQL	38
+pkg/embed	TestShowMetaWire	70
 pkg/embed	TestShowPublicationsMissingAccountsSQL	17
 pkg/embed	TestSingleCNCluster	23
 pkg/embed	TestSingleCNDDL	19
