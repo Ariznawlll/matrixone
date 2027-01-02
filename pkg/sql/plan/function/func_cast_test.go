@@ -2835,3 +2835,54 @@ func TestParseStringToFloatWithBitSize(t *testing.T) {
 		}
 	})
 }
+
+func TestTemporalCastsSkipInactiveErrors(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	dt, err := types.ParseDatetime("2024-02-29 11:12:13.123456", 6)
+	require.NoError(t, err)
+	selection := &FunctionSelectList{AnyNull: true, SelectList: []bool{false, true, true}}
+	for _, tc := range []struct {
+		name          string
+		input, target FunctionTestInput
+		want          FunctionTestResult
+	}{
+		{"packed datetime", inputColumn(types.T_datetime, []types.Datetime{dt, types.ZeroDatetime, dt}, 2), inputColumn(types.T_int32, []int32{}), wantColumn(types.T_int32, []int32{0, 0, 0}, 0, 2)},
+		{"integer time", inputColumn(types.T_int64, []int64{math.MaxInt64, 0, 1}, 2), inputColumn(types.T_time, []types.Time{}), wantColumn(types.T_time, []types.Time{0, 0, 0}, 0, 2)},
+		{"date", inputColumn(types.T_datetime, []types.Datetime{dt, dt, dt}, 2), inputColumn(types.T_date, []types.Date{}), wantColumn(types.T_date, []types.Date{0, dt.ToDate(), 0}, 0, 2)},
+		{"year", inputColumn(types.T_date, []types.Date{dt.ToDate(), dt.ToDate(), 0}, 2), inputColumn(types.T_year, []types.MoYear{}), wantColumn(types.T_year, []types.MoYear{0, 2024, 0}, 0, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := NewFunctionTestCase(proc, []FunctionTestInput{tc.input, tc.target}, tc.want, NewCast).WithSelectList(selection)
+			ok, msg := fc.RunAndFree()
+			require.True(t, ok, msg)
+		})
+	}
+	requireFunctionError(t, proc, NewCast, types.T_int32, inputColumn(types.T_datetime, []types.Datetime{dt}), inputColumn(types.T_int32, []int32{}))
+	requireFunctionError(t, proc, NewCast, types.T_time, int64Col(math.MaxInt64), inputColumn(types.T_time, []types.Time{}))
+}
+
+func TestTemporalCastMaskedBinaryWidth(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	dt, err := types.ParseDatetime("2024-02-29 11:12:13.123456", 6)
+	require.NoError(t, err)
+	target := types.New(types.T_varbinary, 4, 0)
+	fc := NewFunctionTestCase(proc, []FunctionTestInput{constValue(types.T_datetime, dt), NewFunctionTestInput(target, []string{}, nil)}, NewFunctionTestResult(target, false, []string{"", "", ""}, []bool{true, true, true}), NewCast).WithSelectList(&FunctionSelectList{AllNull: true})
+	fc.fnLength = 3
+	ok, msg := fc.RunAndFree()
+	require.True(t, ok, msg)
+}
+
+func TestDateIdentityFullyMasked(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	input := inputColumn(types.T_date, []types.Date{types.DateFromCalendar(2024, 2, 29), 0}, 1)
+	target := inputColumn(types.T_date, []types.Date{})
+	want := wantColumn(types.T_date, []types.Date{0, 0}, 0, 1)
+	for _, selection := range []*FunctionSelectList{
+		{AllNull: true},
+		{AnyNull: true, SelectList: []bool{false, false}},
+	} {
+		fc := NewFunctionTestCase(proc, []FunctionTestInput{input, target}, want, NewCast).WithSelectList(selection)
+		ok, msg := fc.RunAndFree()
+		require.True(t, ok, msg)
+	}
+}

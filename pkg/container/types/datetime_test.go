@@ -730,3 +730,21 @@ func TestAddIntervalFixedUnitOverflow(t *testing.T) {
 	_, valid = start.AddInterval(math.MaxInt64/MicroSecsPerSec, Second, DateTimeType)
 	require.False(t, valid)
 }
+
+func TestDatetimeAndTimestampFormattingScales(t *testing.T) {
+	dt := DatetimeFromClock(2024, 2, 29, 23, 59, 58, 1234)
+	ts := dt.ToTimestamp(time.UTC)
+	zone := time.FixedZone("test", 3600)
+	for _, tc := range []struct {
+		scale  int32
+		suffix string
+	}{
+		{-1, ""}, {0, ""}, {1, ".0"}, {2, ".00"}, {3, ".001"}, {4, ".0012"}, {5, ".00123"}, {6, ".001234"}, {7, ".0012340"}, {8, ".00123400"}, {9, ".001234000"},
+	} {
+		require.Equal(t, "2024-02-29 23:59:58"+tc.suffix, dt.String2(tc.scale))
+		require.Equal(t, "2024-03-01 00:59:58"+tc.suffix, ts.String2(zone, tc.scale))
+	}
+	require.Equal(t, "0000-00-00 00:00:00.000000000", ZeroTimestamp.String2(zone, 9))
+	require.Equal(t, "0001-01-01 00:00:00", DatetimeEpoch.String())
+	require.Equal(t, "9999-12-31 23:59:59.999999", DatetimeFromClock(9999, 12, 31, 23, 59, 59, 999999).String2(6))
+}

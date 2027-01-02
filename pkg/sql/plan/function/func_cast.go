@@ -1647,39 +1647,46 @@ func dateToOthers(proc *process.Process,
 	switch toType.Oid {
 	case types.T_int32:
 		rs := vector.MustFunctionResult[int32](result)
-		return dateToSigned(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (int32, error) { return int32(packedDateInt64(v)), nil })
 	case types.T_int64:
 		rs := vector.MustFunctionResult[int64](result)
-		return dateToSigned(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (int64, error) { return int64(packedDateInt64(v)), nil })
 	case types.T_decimal64:
 		rs := vector.MustFunctionResult[types.Decimal64](result)
-		return dateToDecimal64(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Decimal64, error) {
+			return types.ParseDecimal64(strconv.FormatInt(packedDateInt64(v), 10), toType.Width, toType.Scale)
+		})
 	case types.T_decimal128:
 		rs := vector.MustFunctionResult[types.Decimal128](result)
-		return dateToDecimal128(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Decimal128, error) {
+			return types.ParseDecimal128(strconv.FormatInt(packedDateInt64(v), 10), toType.Width, toType.Scale)
+		})
 	case types.T_date:
 		rs := vector.MustFunctionResult[types.Date](result)
-		return rs.DupFromParameter(source, length)
+		if !selectList.IgnoreAllRow() && selectList.ShouldEvalAllRow() {
+			return rs.DupFromParameter(source, length)
+		}
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Date, error) { return v, nil })
 	case types.T_time:
 		rs := vector.MustFunctionResult[types.Time](result)
-		return dateToTime(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Time, error) { return v.ToTime(), nil })
 	case types.T_timestamp:
 		zone := time.Local
 		if proc != nil {
 			zone = proc.GetSessionInfo().TimeZone
 		}
 		rs := vector.MustFunctionResult[types.Timestamp](result)
-		return dateToTimestamp(source, rs, length, zone)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Timestamp, error) { return v.ToTimestamp(zone), nil })
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return dateToDatetime(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.Datetime, error) { return v.ToDatetime(), nil })
 	case types.T_year:
 		rs := vector.MustFunctionResult[types.MoYear](result)
-		return dateToYear(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Date) (types.MoYear, error) { return types.MoYear(v.Year()), nil })
 	case types.T_char, types.T_varchar, types.T_blob,
 		types.T_binary, types.T_varbinary, types.T_text, types.T_datalink:
 		rs := vector.MustFunctionResult[types.Varlena](result)
-		return dateToStr(proc.Ctx, source, rs, length, toType, strictStringWidth...)
+		return temporalToString(proc.Ctx, source, rs, length, selectList, toType, "Date", types.Date.String, strictStringWidth...)
 	}
 	return moerr.NewInternalError(proc.Ctx, fmt.Sprintf("unsupported cast from date to %s", toType))
 }
@@ -1690,39 +1697,52 @@ func datetimeToOthers(proc *process.Process,
 	switch toType.Oid {
 	case types.T_int32:
 		rs := vector.MustFunctionResult[int32](result)
-		return datetimeToInt32(proc.Ctx, source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (int32, error) { return packedDatetimeInt32(proc.Ctx, v) })
 	case types.T_int64:
 		rs := vector.MustFunctionResult[int64](result)
-		return datetimeToInt64(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (int64, error) { return packedDatetimeInt64(v), nil })
 	case types.T_timestamp:
 		zone := time.Local
 		if proc != nil {
 			zone = proc.GetSessionInfo().TimeZone
 		}
 		rs := vector.MustFunctionResult[types.Timestamp](result)
-		return datetimeToTimestamp(source, rs, length, zone, toType.Scale)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Timestamp, error) {
+			x := v.ToTimestamp(zone)
+			if toType.Scale < 6 {
+				x = x.TruncateToScale(toType.Scale)
+			}
+			return x, nil
+		})
 	case types.T_date:
 		rs := vector.MustFunctionResult[types.Date](result)
-		return datetimeToDate(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Date, error) { return v.ToDate(), nil })
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return datetimeToDatetime(proc.Ctx, source, rs, length, toType.Scale)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Datetime, error) {
+			x := v
+			if toType.Scale < 6 {
+				x = x.TruncateToScale(toType.Scale)
+			}
+			return x, nil
+		})
 	case types.T_time:
 		rs := vector.MustFunctionResult[types.Time](result)
-		return datetimeToTime(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Time, error) { return v.ToTime(toType.Scale), nil })
 	case types.T_year:
 		rs := vector.MustFunctionResult[types.MoYear](result)
-		return datetimeToYear(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.MoYear, error) { return types.MoYear(v.Year()), nil })
 	case types.T_char, types.T_varchar, types.T_blob,
 		types.T_binary, types.T_varbinary, types.T_text, types.T_datalink:
 		rs := vector.MustFunctionResult[types.Varlena](result)
-		return datetimeToStr(proc.Ctx, source, rs, length, toType, strictStringWidth...)
+		scale := source.GetType().Scale
+		return temporalToString(proc.Ctx, source, rs, length, selectList, toType, "Datetime", func(v types.Datetime) string { return v.String2(scale) }, strictStringWidth...)
 	case types.T_decimal64:
 		rs := vector.MustFunctionResult[types.Decimal64](result)
-		return datetimeToDecimal64(proc.Ctx, source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Decimal64, error) { return packedDatetimeDecimal64(v, toType) })
 	case types.T_decimal128:
 		rs := vector.MustFunctionResult[types.Decimal128](result)
-		return datetimeToDecimal128(proc.Ctx, source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Datetime) (types.Decimal128, error) { return packedDatetimeDecimal128(v, toType) })
 	}
 	return moerr.NewInternalError(proc.Ctx, fmt.Sprintf("unsupported cast from datetime to %s", toType))
 }
@@ -1738,32 +1758,49 @@ func timestampToOthers(proc *process.Process,
 	switch toType.Oid {
 	case types.T_int32:
 		rs := vector.MustFunctionResult[int32](result)
-		return timestampToInt32(proc.Ctx, source, rs, length, zone, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (int32, error) { return packedDatetimeInt32(proc.Ctx, v.ToDatetime(zone)) })
 	case types.T_int64:
 		rs := vector.MustFunctionResult[int64](result)
-		return timestampToInt64(source, rs, length, zone, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (int64, error) { return packedDatetimeInt64(v.ToDatetime(zone)), nil })
 	case types.T_date:
 		rs := vector.MustFunctionResult[types.Date](result)
-		return timestampToDate(proc.Ctx, source, rs, length, zone)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.Date, error) { return v.ToDatetime(zone).ToDate(), nil })
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return timestampToDatetime(proc.Ctx, source, rs, length, zone)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.Datetime, error) {
+			x := v.ToDatetime(zone)
+			if toType.Scale < 6 {
+				x = x.TruncateToScale(toType.Scale)
+			}
+			return x, nil
+		})
 	case types.T_timestamp:
 		rs := vector.MustFunctionResult[types.Timestamp](result)
-		return timestampToTimestamp(proc.Ctx, source, rs, length, toType.Scale)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.Timestamp, error) {
+			x := v
+			if toType.Scale < 6 {
+				x = x.TruncateToScale(toType.Scale)
+			}
+			return x, nil
+		})
 	case types.T_year:
 		rs := vector.MustFunctionResult[types.MoYear](result)
-		return timestampToYear(source, rs, length, zone, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.MoYear, error) { return types.MoYear(v.ToDatetime(zone).Year()), nil })
 	case types.T_char, types.T_varchar, types.T_blob,
 		types.T_binary, types.T_varbinary, types.T_text, types.T_datalink:
 		rs := vector.MustFunctionResult[types.Varlena](result)
-		return timestampToStr(proc.Ctx, source, rs, length, zone, toType, strictStringWidth...)
+		scale := source.GetType().Scale
+		return temporalToString(proc.Ctx, source, rs, length, selectList, toType, "TimeStamp", func(v types.Timestamp) string { return v.String2(zone, scale) }, strictStringWidth...)
 	case types.T_decimal64:
 		rs := vector.MustFunctionResult[types.Decimal64](result)
-		return timestampToDecimal64(source, rs, length, zone, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.Decimal64, error) {
+			return packedDatetimeDecimal64(v.ToDatetime(zone), toType)
+		})
 	case types.T_decimal128:
 		rs := vector.MustFunctionResult[types.Decimal128](result)
-		return timestampToDecimal128(source, rs, length, zone, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Timestamp) (types.Decimal128, error) {
+			return packedDatetimeDecimal128(v.ToDatetime(zone), toType)
+		})
 	}
 	return moerr.NewInternalError(proc.Ctx, fmt.Sprintf("unsupported cast from timestamp to %s", toType))
 }
@@ -1801,23 +1838,46 @@ func timeToOthers(ctx context.Context,
 		return timeToInteger(ctx, source, rs, length, selectList)
 	case types.T_date:
 		rs := vector.MustFunctionResult[types.Date](result)
-		return timeToDate(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Time) (types.Date, error) { return v.ToDate(), nil })
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return timeToDatetime(source, rs, length, selectList)
+		return castTemporal(source, rs, length, selectList, func(v types.Time) (types.Datetime, error) { return v.ToDatetime(toType.Scale), nil })
 	case types.T_time:
 		rs := vector.MustFunctionResult[types.Time](result)
-		return timeToTime(ctx, source, rs, length, toType.Scale)
+		return castTemporal(source, rs, length, selectList, func(v types.Time) (types.Time, error) {
+			x := v
+			if toType.Scale < 6 {
+				x = x.TruncateToScale(toType.Scale)
+			}
+			return x, nil
+		})
 	case types.T_char, types.T_varchar, types.T_blob,
 		types.T_binary, types.T_varbinary, types.T_text, types.T_datalink:
 		rs := vector.MustFunctionResult[types.Varlena](result)
-		return timeToStr(ctx, source, rs, length, toType, strictStringWidth...)
+		scale := source.GetType().Scale
+		return temporalToString(ctx, source, rs, length, selectList, toType, "Time", func(v types.Time) string { return v.String2(scale) }, strictStringWidth...)
 	case types.T_decimal64:
 		rs := vector.MustFunctionResult[types.Decimal64](result)
-		return timeToDecimal64(ctx, source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Time) (types.Decimal64, error) {
+			n, err := v.ToDecimal64(ctx, toType.Width, scale)
+			if err != nil {
+				var zero types.Decimal64
+				return zero, err
+			}
+			return n.Scale(toType.Scale - scale)
+		})
 	case types.T_decimal128:
 		rs := vector.MustFunctionResult[types.Decimal128](result)
-		return timeToDecimal128(ctx, source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Time) (types.Decimal128, error) {
+			n, err := v.ToDecimal128(ctx, toType.Width, scale)
+			if err != nil {
+				var zero types.Decimal128
+				return zero, err
+			}
+			return n.Scale(toType.Scale - scale)
+		})
 	}
 	return moerr.NewInternalError(ctx, fmt.Sprintf("unsupported cast from time to %s", toType))
 }
@@ -1853,13 +1913,20 @@ func decimal64ToOthers(proc *process.Process,
 			zone = proc.GetSessionInfo().TimeZone
 		}
 		rs := vector.MustFunctionResult[types.Timestamp](result)
-		return decimal64ToTimestamp(source, rs, length, zone, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal64) (types.Timestamp, error) {
+			return types.ParseTimestamp(zone, v.Format(scale), toType.Scale)
+		})
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return decimal64ToDatetime(source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal64) (types.Datetime, error) {
+			return types.ParseDatetime(v.Format(scale), toType.Scale)
+		})
 	case types.T_time:
 		rs := vector.MustFunctionResult[types.Time](result)
-		return decimal64ToTime(source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal64) (types.Time, error) { return types.ParseDecimal64ToTime(v, scale, toType.Scale) })
 	}
 	return decimalToScalar(proc, source, toType, result, length, strictStringWidth...)
 }
@@ -1888,17 +1955,26 @@ func decimal128ToOthers(proc *process.Process,
 		return decimal128ToDecimal128(source, rs, length, selectList)
 	case types.T_time:
 		rs := vector.MustFunctionResult[types.Time](result)
-		return decimal128ToTime(source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal128) (types.Time, error) {
+			return types.ParseDecimal128ToTime(v, scale, toType.Scale)
+		})
 	case types.T_datetime:
 		rs := vector.MustFunctionResult[types.Datetime](result)
-		return decimal128ToDatetime(source, rs, length, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal128) (types.Datetime, error) {
+			return types.ParseDatetime(v.Format(scale), toType.Scale)
+		})
 	case types.T_timestamp:
 		zone := time.Local
 		if proc != nil {
 			zone = proc.GetSessionInfo().TimeZone
 		}
 		rs := vector.MustFunctionResult[types.Timestamp](result)
-		return decimal128ToTimestamp(source, rs, length, zone, selectList)
+		scale := source.GetType().Scale
+		return castTemporal(source, rs, length, selectList, func(v types.Decimal128) (types.Timestamp, error) {
+			return types.ParseTimestamp(zone, v.Format(scale), toType.Scale)
+		})
 	}
 	return decimalToScalar(proc, source, toType, result, length, strictStringWidth...)
 }
@@ -3314,58 +3390,32 @@ func floatToStr[T constraints.Float](
 	return nil
 }
 
-func integerToTimestamp[T constraints.Integer](
-	from vector.FunctionParameterWrapper[T],
-	to *vector.FunctionResult[types.Timestamp], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Timestamp
-	// XXX what is the 32536771199
-	for i = 0; i < l; i++ {
+func integerToTimestamp[T constraints.Integer](from vector.FunctionParameterWrapper[T], to *vector.FunctionResult[types.Timestamp], length int, selection *FunctionSelectList) error {
+	const maxUnixSeconds = 32536771199
+	for i := range uint64(length) {
 		v, null := from.GetValue(i)
-		if null || v < 0 || uint64(v) > 32536771199 {
-			if err := to.Append(dft, true); err != nil {
+		if null || functionRowSkipped(selection, i) || v < 0 || uint64(v) > maxUnixSeconds {
+			if err := to.Append(0, true); err != nil {
 				return err
 			}
-		} else {
-			result := types.UnixToTimestamp(int64(v))
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
+			continue
+		}
+		if err := to.Append(types.UnixToTimestamp(int64(v)), false); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func integerToTime[T constraints.Integer](
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[T],
-	to *vector.FunctionResult[types.Time], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Time
-	toType := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		vI64 := int64(v)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			if vI64 < types.MinInputIntTime || vI64 > types.MaxInputIntTime {
-				return moerr.NewOutOfRangef(ctx, "time", "value %d", v)
-			}
-			result, err := types.ParseInt64ToTime(vI64, toType.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
+func integerToTime[T constraints.Integer](ctx context.Context, from vector.FunctionParameterWrapper[T], to *vector.FunctionResult[types.Time], length int, selection *FunctionSelectList) error {
+	scale := to.GetType().Scale
+	return castTemporal(from, to, length, selection, func(v T) (types.Time, error) {
+		n := int64(v)
+		if n < types.MinInputIntTime || n > types.MaxInputIntTime {
+			return 0, moerr.NewOutOfRangef(ctx, "time", "value %d", v)
 		}
-	}
-	return nil
+		return types.ParseInt64ToTime(n, scale)
+	})
 }
 
 func integerToEnum[T constraints.Integer](
@@ -3387,78 +3437,6 @@ func integerToEnum[T constraints.Integer](
 				return moerr.NewOutOfRangef(ctx, "enum", "value %d", v)
 			}
 			result, err := types.ParseIntToEnum(vI64)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func dateToSigned[T int32 | int64](
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[T], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	for i = 0; i < uint64(length); i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			val := packedDateInt64(v)
-			if err := to.Append(T(val), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func dateToDecimal64(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Decimal64], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal64
-	totype := to.GetType()
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDecimal64(strconv.FormatInt(packedDateInt64(v), 10), totype.Width, totype.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func dateToDecimal128(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Decimal128], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal128
-	totype := to.GetType()
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDecimal128(strconv.FormatInt(packedDateInt64(v), 10), totype.Width, totype.Scale)
 			if err != nil {
 				return err
 			}
@@ -3517,788 +3495,106 @@ func packedDatetimeDecimal128(v types.Datetime, toType types.Type) (types.Decima
 	return types.ParseDecimal128(packedDatetimeDecimalString(v), toType.Width, toType.Scale)
 }
 
-func dateToTime(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Time], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToTime(), false); err != nil {
-				return err
-			}
-		}
+// A cast may run in an unchosen IF or CASE arm. Skip those rows before
+// conversions that can overflow, parse text, or report truncation.
+func castTemporal[S, D types.FixedSizeTExceptStrType](from vector.FunctionParameterWrapper[S], to *vector.FunctionResult[D], length int, selection *FunctionSelectList, convert func(S) (D, error)) error {
+	if length == 0 {
+		return nil
 	}
-	return nil
-}
-
-func datetimeToTime(
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Time], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToTime(totype.Scale), false); err != nil {
-				return err
-			}
-		}
+	if selection.skipsBatch(length) || from.GetSourceVector().IsConstNull() {
+		to.SetNullResult(uint64(length))
+		return nil
 	}
-	return nil
-}
-
-func dateToTimestamp(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Timestamp], length int,
-	zone *time.Location) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToTimestamp(zone), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToInt32(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[int32], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			val := packedDatetimeInt64(v)
-			if val < math.MinInt32 || val > math.MaxInt32 {
-				return moerr.NewOutOfRangef(ctx, "int32", "value '%v'", val)
-			}
-			if err := to.Append(int32(val), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToInt64(
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[int64], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			val := packedDatetimeInt64(v)
-			if err := to.Append(val, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToDecimal64(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Decimal64], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal64
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := packedDatetimeDecimal64(v, to.GetType())
+	out := to.GetResultVector()
+	values := vector.MustFixedColNoTypeCheck[D](out)
+	ns := out.GetNulls()
+	if selection.ShouldEvalAllRow() && !from.WithAnyNullValue() && !from.GetSourceVector().IsConst() {
+		for i, v := range from.UnSafeGetAllValue()[:length] {
+			value, err := convert(v)
 			if err != nil {
 				return err
 			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToDecimal128(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Decimal128], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal128
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := packedDatetimeDecimal128(v, to.GetType())
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToTimestamp(
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Timestamp], length int,
-	zone *time.Location,
-	targetScale int32) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result := v.ToTimestamp(zone)
-			// Truncate to target scale if needed
-			if targetScale < 6 {
-				result = result.TruncateToScale(targetScale)
-			}
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func dateToDatetime(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Datetime], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToDatetime(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToTimestamp(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Timestamp], length int,
-	targetScale int32) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result := v
-			// Truncate to target scale if needed
-			if targetScale < 6 {
-				result = result.TruncateToScale(targetScale)
-			}
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToTime(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Time], length int,
-	targetScale int32) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result := v
-			// Truncate to target scale if needed
-			if targetScale < 6 {
-				result = result.TruncateToScale(targetScale)
-			}
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToDatetime(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Datetime], length int,
-	targetScale int32) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result := v
-			// Truncate to target scale if needed
-			if targetScale < 6 {
-				result = result.TruncateToScale(targetScale)
-			}
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToDatetime(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Datetime], length int,
-	zone *time.Location) error {
-	var i uint64
-	l := uint64(length)
-	targetScale := to.GetType().Scale
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result := v.ToDatetime(zone)
-			// Truncate to target scale if needed
-			if targetScale < 6 {
-				result = result.TruncateToScale(targetScale)
-			}
-			if err := to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToDatetime(
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Datetime], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToDatetime(totype.Scale), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func datetimeToDate(
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Date], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToDate(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToInt32(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[int32], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	for i = 0; i < uint64(length); i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			val := packedDatetimeInt64(v.ToDatetime(zone))
-			if val < math.MinInt32 || val > math.MaxInt32 {
-				return moerr.NewOutOfRangef(ctx, "int32", "value '%v'", val)
-			}
-			if err := to.Append(int32(val), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToInt64(
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[int64], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	for i = 0; i < uint64(length); i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			val := packedDatetimeInt64(v.ToDatetime(zone))
-			if err := to.Append(val, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToDate(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Date], length int,
-	zone *time.Location) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			// XXX I'm not sure if it's a good way to convert it to datetime first.
-			// but I just follow the old logic of old code.
-			result := v.ToDatetime(zone)
-			if err := to.Append(result.ToDate(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToDecimal64(
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Decimal64], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal64
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := packedDatetimeDecimal64(v.ToDatetime(zone), to.GetType())
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timestampToDecimal128(
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Decimal128], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal128
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := packedDatetimeDecimal128(v.ToDatetime(zone), to.GetType())
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToInteger[T constraints.Integer](
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[T], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft T
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			r := v.ToInt64()
-			// XXX we may need an elegant method to do overflow check.
-			if err := overflowForNumericToNumeric[int64, T](ctx, []int64{r}, nil); err != nil {
-				return err
-			}
-			if err := to.Append(T(r), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToDate(
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Date], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := to.Append(v.ToDate(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func dateToStr(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.Varlena], length int, toType types.Type, strictStringWidth ...bool) error {
-	var i uint64
-	l := uint64(length)
-	// Here cast using cast(data_type as binary[(n)]).
-	if toType.Oid == types.T_binary && toType.Scale == -1 {
-		for i = 0; i < l; i++ {
-			v, null := from.GetValue(i)
-			v1 := []byte(v.String())
-			if err := explicitCastToBinary(toType, v1, null, to); err != nil {
-				return err
-			}
+			values[i] = value
 		}
 		return nil
 	}
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.AppendBytes(nil, true); err != nil {
-				return err
-			}
-		} else {
-			result := []byte(v.String())
-			if toType.Oid == types.T_binary || toType.Oid == types.T_varbinary {
-				if int32(len(result)) > toType.Width {
-					return moerr.NewDataTruncatedNoCtx("Date", "truncated for binary/varbinary")
-				}
-			}
-			if toType.Oid == types.T_binary && len(result) < int(toType.Width) {
-				add0 := int(toType.Width) - len(result)
-				for ; add0 != 0; add0-- {
-					result = append(result, 0)
-				}
-			}
-			result = truncateCastBytesResult(result, toType, strictStringWidth...)
-			if len(result) > int(toType.Width) && toType.Oid != types.T_text && toType.Oid != types.T_blob && toType.Oid != types.T_datalink {
-				return formatDataTruncationError(ctx, from.GetSourceVector(), toType, fmt.Sprintf(
-					"%v is larger than Dest length %v", v.String(), toType.Width), assignmentCast(strictStringWidth))
-			}
-			if err := to.AppendBytes(result, false); err != nil {
-				return err
-			}
+	for row := range uint64(length) {
+		if functionRowSkipped(selection, row) {
+			ns.Add(row)
+			continue
 		}
+		v, null := from.GetValue(row)
+		if null {
+			ns.Add(row)
+			continue
+		}
+		value, err := convert(v)
+		if err != nil {
+			return err
+		}
+		values[row] = value
 	}
 	return nil
 }
 
-func datetimeToStr(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.Varlena], length int, toType types.Type, strictStringWidth ...bool) error {
-	var i uint64
-	l := uint64(length)
-	fromType := from.GetType()
-	// Here cast using cast(data_type as binary[(n)]).
-	if toType.Oid == types.T_binary && toType.Scale == -1 {
-		for i = 0; i < l; i++ {
-			v, null := from.GetValue(i)
-			v1 := []byte(v.String2(fromType.Scale))
-			if err := explicitCastToBinary(toType, v1, null, to); err != nil {
-				return err
-			}
+func packedDatetimeInt32(ctx context.Context, v types.Datetime) (int32, error) {
+	val := packedDatetimeInt64(v)
+	if val < math.MinInt32 || val > math.MaxInt32 {
+		return 0, moerr.NewOutOfRangef(ctx, "int32", "value '%v'", val)
+	}
+	return int32(val), nil
+}
+
+func timeToInteger[T constraints.Integer](ctx context.Context, from vector.FunctionParameterWrapper[types.Time], to *vector.FunctionResult[T], length int, selection *FunctionSelectList) error {
+	return castTemporal(from, to, length, selection, func(v types.Time) (T, error) {
+		n := v.ToInt64()
+		if err := overflowForNumericToNumeric[int64, T](ctx, []int64{n}, nil); err != nil {
+			return 0, err
 		}
+		return T(n), nil
+	})
+}
+
+func temporalToString[T interface {
+	types.FixedSizeTExceptStrType
+	String() string
+}](ctx context.Context, from vector.FunctionParameterWrapper[T], to *vector.FunctionResult[types.Varlena], length int, selection *FunctionSelectList, target types.Type, label string, format func(T) string, strict ...bool) error {
+	if selection.skipsBatch(length) {
+		to.SetNullResult(uint64(length))
 		return nil
 	}
-	for i = 0; i < l; i++ {
+	// AppendBytes copies the formatted value. Reuse space for a datetime
+	// with six fractional digits and grow only for wider binary padding.
+	var scratch [32]byte
+	for i := range uint64(length) {
 		v, null := from.GetValue(i)
-		if null {
+		if null || functionRowSkipped(selection, i) {
 			if err := to.AppendBytes(nil, true); err != nil {
 				return err
 			}
-		} else {
-			result := []byte(v.String2(fromType.Scale))
-			if toType.Oid == types.T_binary || toType.Oid == types.T_varbinary {
-				if int32(len(result)) > toType.Width {
-					return moerr.NewDataTruncatedNoCtx("Datetime", "truncated for binary/varbinary")
-				}
-			}
-			if toType.Oid == types.T_binary && len(result) < int(toType.Width) {
-				add0 := int(toType.Width) - len(result)
-				for ; add0 != 0; add0-- {
-					result = append(result, 0)
-				}
-			}
-			result = truncateCastBytesResult(result, toType, strictStringWidth...)
-			if len(result) > int(toType.Width) && toType.Oid != types.T_text && toType.Oid != types.T_blob && toType.Oid != types.T_datalink {
-				return formatDataTruncationError(ctx, from.GetSourceVector(), toType, fmt.Sprintf(
-					"%v is larger than Dest length %v", v.String(), toType.Width), assignmentCast(strictStringWidth))
-			}
-			if err := to.AppendBytes(result, false); err != nil {
+			continue
+		}
+		data := append(scratch[:0], format(v)...)
+		if target.Oid == types.T_binary && target.Scale == -1 {
+			if err := explicitCastToBinary(target, data, false, to); err != nil {
 				return err
+			}
+			continue
+		}
+		if target.Oid == types.T_binary || target.Oid == types.T_varbinary {
+			if int32(len(data)) > target.Width {
+				return moerr.NewDataTruncatedNoCtx(label, "truncated for binary/varbinary")
+			}
+			if target.Oid == types.T_binary && len(data) < int(target.Width) {
+				data = append(data, make([]byte, int(target.Width)-len(data))...)
 			}
 		}
-	}
-	return nil
-}
-
-func timestampToStr(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.Varlena], length int,
-	zone *time.Location, toType types.Type, strictStringWidth ...bool) error {
-	var i uint64
-	l := uint64(length)
-	fromType := from.GetType()
-	// Here cast using cast(data_type as binary[(n)]).
-	if toType.Oid == types.T_binary && toType.Scale == -1 {
-		for i = 0; i < l; i++ {
-			v, null := from.GetValue(i)
-			v1 := []byte(v.String2(zone, fromType.Scale))
-			if err := explicitCastToBinary(toType, v1, null, to); err != nil {
-				return err
-			}
+		data = truncateCastBytesResult(data, target, strict...)
+		if len(data) > int(target.Width) && target.Oid != types.T_text && target.Oid != types.T_blob && target.Oid != types.T_datalink {
+			return formatDataTruncationError(ctx, from.GetSourceVector(), target, fmt.Sprintf("%v is larger than Dest length %v", v.String(), target.Width), assignmentCast(strict))
 		}
-		return nil
-	}
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.AppendBytes(nil, true); err != nil {
-				return err
-			}
-		} else {
-			result := []byte(v.String2(zone, fromType.Scale))
-			if toType.Oid == types.T_binary || toType.Oid == types.T_varbinary {
-				if int32(len(result)) > toType.Width {
-					return moerr.NewDataTruncatedNoCtx("TimeStamp", "truncated for binary/varbinary")
-				}
-			}
-			if toType.Oid == types.T_binary && len(result) < int(toType.Width) {
-				add0 := int(toType.Width) - len(result)
-				for ; add0 != 0; add0-- {
-					result = append(result, 0)
-				}
-			}
-			result = truncateCastBytesResult(result, toType, strictStringWidth...)
-			if len(result) > int(toType.Width) && toType.Oid != types.T_text && toType.Oid != types.T_blob && toType.Oid != types.T_datalink {
-				return formatDataTruncationError(ctx, from.GetSourceVector(), toType, fmt.Sprintf(
-					"%v is larger than Dest length %v", v.String(), toType.Width), assignmentCast(strictStringWidth))
-			}
-			if err := to.AppendBytes(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToStr(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Varlena], length int, toType types.Type, strictStringWidth ...bool) error {
-	var i uint64
-	l := uint64(length)
-	fromType := from.GetType()
-	// Here cast using cast(data_type as binary[(n)]).
-	if toType.Oid == types.T_binary && toType.Scale == -1 {
-		for i = 0; i < l; i++ {
-			v, null := from.GetValue(i)
-			v1 := []byte(v.String2(fromType.Scale))
-			if err := explicitCastToBinary(toType, v1, null, to); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.AppendBytes(nil, true); err != nil {
-				return err
-			}
-		} else {
-			result := []byte(v.String2(fromType.Scale))
-			if toType.Oid == types.T_binary || toType.Oid == types.T_varbinary {
-				if int32(len(result)) > toType.Width {
-					return moerr.NewDataTruncatedNoCtx("Time", "truncated for binary/varbinary")
-				}
-			}
-			if toType.Oid == types.T_binary && len(result) < int(toType.Width) {
-				add0 := int(toType.Width) - len(result)
-				for ; add0 != 0; add0-- {
-					result = append(result, 0)
-				}
-			}
-			result = truncateCastBytesResult(result, toType, strictStringWidth...)
-			if len(result) > int(toType.Width) && toType.Oid != types.T_text && toType.Oid != types.T_blob && toType.Oid != types.T_datalink {
-				return formatDataTruncationError(ctx, from.GetSourceVector(), toType, fmt.Sprintf(
-					"%v is larger than Dest length %v", v.String(), toType.Width), assignmentCast(strictStringWidth))
-			}
-			if err := to.AppendBytes(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToDecimal64(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Decimal64], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal64
-	fromType := from.GetType()
-	totype := to.GetType()
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := v.ToDecimal64(ctx, totype.Width, fromType.Scale)
-			if err != nil {
-				return err
-			}
-			result, err = result.Scale(totype.Scale - fromType.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func timeToDecimal128(
-	ctx context.Context,
-	from vector.FunctionParameterWrapper[types.Time],
-	to *vector.FunctionResult[types.Decimal128], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	var dft types.Decimal128
-	fromType := from.GetType()
-	totype := to.GetType()
-	for ; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(dft, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := v.ToDecimal128(ctx, totype.Width, fromType.Scale)
-			if err != nil {
-				return err
-			}
-			result, err = result.Scale(totype.Scale - fromType.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
+		if err := to.AppendBytes(data, false); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -4424,162 +3720,6 @@ func decimalToUnsigned[D castDecimal[D], T constraints.Unsigned](
 		}
 		if err := to.Append(T(n), null); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-func decimal64ToTime(
-	from vector.FunctionParameterWrapper[types.Decimal64],
-	to *vector.FunctionResult[types.Time], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromtype := from.GetType()
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDecimal64ToTime(v, fromtype.Scale, totype.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func decimal128ToTime(
-	from vector.FunctionParameterWrapper[types.Decimal128],
-	to *vector.FunctionResult[types.Time], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromtype := from.GetType()
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDecimal128ToTime(v, fromtype.Scale, totype.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func decimal64ToDatetime(
-	from vector.FunctionParameterWrapper[types.Decimal64],
-	to *vector.FunctionResult[types.Datetime], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromtype := from.GetType()
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDatetime(v.Format(fromtype.Scale), totype.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func decimal128ToDatetime(
-	from vector.FunctionParameterWrapper[types.Decimal128],
-	to *vector.FunctionResult[types.Datetime], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromtype := from.GetType()
-	totype := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			result, err := types.ParseDatetime(v.Format(fromtype.Scale), totype.Scale)
-			if err != nil {
-				return err
-			}
-			if err = to.Append(result, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func decimal64ToTimestamp(
-	from vector.FunctionParameterWrapper[types.Decimal64],
-	to *vector.FunctionResult[types.Timestamp], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromType := from.GetType()
-	toType := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			ts, err := types.ParseTimestamp(zone, v.Format(fromType.Scale), toType.Scale)
-			if err != nil {
-				return err
-			}
-			if err := to.Append(ts, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func decimal128ToTimestamp(
-	from vector.FunctionParameterWrapper[types.Decimal128],
-	to *vector.FunctionResult[types.Timestamp], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	fromType := from.GetType()
-	toType := to.GetType()
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			ts, err := types.ParseTimestamp(zone, v.Format(fromType.Scale), toType.Scale)
-			if err != nil {
-				return err
-			}
-			if err := to.Append(ts, false); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -8485,71 +7625,4 @@ func preparedValueToYear(input string, kind vector.PrepareParamKind) (types.MoYe
 		return 0, err
 	}
 	return types.ParseMoYearFromInt(n)
-}
-
-// dateToYear converts Date to Year by extracting the year component
-func dateToYear(
-	from vector.FunctionParameterWrapper[types.Date],
-	to *vector.FunctionResult[types.MoYear], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			year := types.MoYear(v.Year())
-			if err := to.Append(year, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// datetimeToYear converts Datetime to Year by extracting the year component
-func datetimeToYear(
-	from vector.FunctionParameterWrapper[types.Datetime],
-	to *vector.FunctionResult[types.MoYear], length int, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			year := types.MoYear(v.Year())
-			if err := to.Append(year, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// timestampToYear converts Timestamp to Year by extracting the year component
-func timestampToYear(
-	from vector.FunctionParameterWrapper[types.Timestamp],
-	to *vector.FunctionResult[types.MoYear], length int, zone *time.Location, selectList *FunctionSelectList) error {
-	var i uint64
-	l := uint64(length)
-	for i = 0; i < l; i++ {
-		v, null := from.GetValue(i)
-		if null {
-			if err := to.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			dt := v.ToDatetime(zone)
-			year := types.MoYear(dt.Year())
-			if err := to.Append(year, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

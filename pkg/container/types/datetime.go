@@ -55,48 +55,46 @@ const (
 
 // The Datetime type holds number of microseconds since January 1, year 1 in Gregorian calendar
 
-func (dt Datetime) String() string {
-	if dt == ZeroDatetime {
-		return "0000-00-00 00:00:00"
-	}
-	y, m, d, _ := dt.ToDate().Calendar(true)
-	hour, minute, sec := dt.Clock()
-	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", y, m, d, hour, minute, sec)
-}
+func (dt Datetime) String() string { return dt.String2(0) }
 
 func (dt Datetime) String2(scale int32) string {
 	if dt == ZeroDatetime {
-		if scale > 0 {
-			return "0000-00-00 00:00:00." + strings.Repeat("0", int(scale))
-		}
-		return "0000-00-00 00:00:00"
+		return formatDatetimeFields(0, 0, 0, 0, 0, 0, 0, scale)
 	}
 	y, m, d, _ := dt.ToDate().Calendar(true)
-	hour, minute, sec := dt.Clock()
+	h, min, sec := dt.Clock()
+	return formatDatetimeFields(int(y), int(m), int(d), int(h), int(min), int(sec), int(int64(dt)%MicroSecsPerSec), scale)
+}
 
-	if scale > 0 {
-		msec := int64(dt) % MicroSecsPerSec
-		// Format microseconds as 6 digits (max precision we store)
-		msecInstr := fmt.Sprintf("%06d", msec)
-		// For scale > 6, pad with zeros to the right (e.g., scale 9: "000001" -> "000001000")
-		if scale > 6 {
-			// Pad to 9 digits by appending zeros
-			for len(msecInstr) < 9 {
-				msecInstr = msecInstr + "0"
-			}
-			// Truncate to requested scale (max 9)
-			if scale > 9 {
-				scale = 9
-			}
-			msecInstr = msecInstr[:scale]
-		} else {
-			// For scale <= 6, truncate from the right
-			msecInstr = msecInstr[:scale]
+// DATETIME and TIMESTAMP store microseconds. Wider result scales only
+// add trailing zeroes. Keep unusual years and negative fields printable
+// for callers formatting out-of-domain values for diagnostics.
+func formatDatetimeFields(year, month, day, hour, minute, second, micros int, scale int32) string {
+	scale = min(scale, 9)
+	if year < 0 || year > 9999 || hour < 0 || minute < 0 || second < 0 || micros < 0 {
+		text := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+		if scale > 0 {
+			text += "." + fmt.Sprintf("%06d000", micros)[:scale]
 		}
-
-		return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d"+"."+msecInstr, y, m, d, hour, minute, sec)
+		return text
 	}
-	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", y, m, d, hour, minute, sec)
+	var data [29]byte
+	copy(data[:], "0000-00-00 00:00:00.000000000")
+	pair := func(i, n int) { data[i] = byte(n/10) + '0'; data[i+1] = byte(n%10) + '0' }
+	pair(0, year/100)
+	pair(2, year%100)
+	pair(5, month)
+	pair(8, day)
+	pair(11, hour)
+	pair(14, minute)
+	pair(17, second)
+	if scale <= 0 {
+		return string(data[:19])
+	}
+	pair(20, micros/10000)
+	pair(22, micros/100%100)
+	pair(24, micros%100)
+	return string(data[:20+scale])
 }
 
 // ParseDatetime will parse a string to be a Datetime

@@ -101,6 +101,10 @@ func encodeJsonOrderingParam(value []byte) ([]byte, error) {
 }
 
 type opBuiltInJsonExtract struct {
+	cached extractPaths
+}
+
+type extractPaths struct {
 	allConst bool
 	npath    int
 	pathStrs []string
@@ -280,30 +284,7 @@ func jsonLengthCheckFn(overloads []overload, inputs []types.Type) checkResult {
 	return newCheckResultWithCast(0, ts)
 }
 
-type computeFn func([]byte, []*bytejson.Path) (bytejson.ByteJson, error)
-
 type computeExtractFn func([]byte, []*bytejson.Path) (bytejson.ByteJson, bool, error)
-
-func computeString(json []byte, paths []*bytejson.Path) (bytejson.ByteJson, error) {
-	bj, err := types.ParseSliceToByteJson(json)
-	if err != nil {
-		return bytejson.Null, err
-	}
-	return bj.Query(paths), nil
-}
-
-func computeJsonSimple(json []byte, paths []*bytejson.Path) (bytejson.ByteJson, error) {
-	bj := types.DecodeJson(json)
-	return bj.QuerySimple(paths), nil
-}
-
-func computeStringSimple(json []byte, paths []*bytejson.Path) (bytejson.ByteJson, error) {
-	bj, err := types.ParseSliceToByteJson(json)
-	if err != nil {
-		return bytejson.Null, err
-	}
-	return bj.QuerySimple(paths), nil
-}
 
 func computeJsonWithExists(json []byte, paths []*bytejson.Path) (bytejson.ByteJson, bool, error) {
 	bj := types.DecodeJson(json)
@@ -945,389 +926,205 @@ func jsonLength(parameters []*vector.Vector, result vector.FunctionResultWrapper
 	return nil
 }
 
-func (op *opBuiltInJsonExtract) buildPath(params []*vector.Vector, length int, selectList *FunctionSelectList) error {
-	op.npath = len(params) - 1
-	if op.npath == 0 {
-		return nil
+// Only complete constant path sets survive a batch. A failed parse must
+// never associate new input text with a previously compiled path.
+func (op *opBuiltInJsonExtract) buildPath(params []*vector.Vector, length int, selection *FunctionSelectList) (extractPaths, error) {
+	paths := extractPaths{npath: len(params), allConst: true, simple: true}
+	if len(params) == 0 {
+		return paths, nil
 	}
-	if selectList.IgnoreAllRow() {
-		op.pathStrs = nil
-		op.paths = nil
-		op.simple = true
-		return nil
-	}
-
-	// the only case we care: all paths are constant
-	op.allConst = true
-	for i := 0; i < op.npath; i++ {
-		if !params[i+1].IsConst() {
-			op.allConst = false
+	for _, v := range params {
+		if !v.IsConst() {
+			paths.allConst = false
 			break
 		}
 	}
-
-	if op.allConst {
-		if len(op.pathStrs) != op.npath {
-			op.pathStrs = make([]string, op.npath)
-			op.paths = make([]*bytejson.Path, op.npath)
-		} else {
-			// check if the paths are the same
-			match := true
-			for i := 0; i < op.npath; i++ {
-				if params[i+1].IsNull(0) {
-					if op.pathStrs[i] != "" || op.paths[i] != nil {
-						match = false
-						break
-					}
-					continue
-				}
-				// check if the path is the same
-				if op.paths[i] == nil || op.pathStrs[i] != string(params[i+1].UnsafeGetStringAt(0)) {
-					match = false
-					break
-				}
-			}
-			if match {
-				return nil
-			}
+	if paths.allConst {
+		if op.cached.matches(params) {
+			return op.cached, nil
 		}
-	} else {
-		op.pathStrs = make([]string, op.npath*length)
-		op.paths = make([]*bytejson.Path, op.npath*length)
+		length = 1
+
 	}
-
-	// Do it!
-	pathWrapers := make([]vector.FunctionParameterWrapper[types.Varlena], op.npath)
-	for i := 0; i < op.npath; i++ {
-		pathWrapers[i] = vector.GenerateFunctionStrParameter(params[i+1])
-	}
-
-	if op.allConst {
-		if err := op.buildOnePath(pathWrapers, 0, op.pathStrs, op.paths); err != nil {
-			return err
+	paths.paths = make([]*bytejson.Path, length*len(params))
+	// Reuse the previous parsed value per argument. This also handles
+	// constant arguments mixed with a varying path without a per-row map.
+	last := make([]string, len(params))
+	parsed := make([]*bytejson.Path, len(params))
+	for row := 0; row < length; row++ {
+		if !paths.allConst && selection.Contains(uint64(row)) {
+			continue
 		}
-		op.simple = true
-		for _, p := range op.paths {
-			if p == nil {
-				continue
+		dest := paths.getPaths(uint64(row))
+		for j, v := range params {
+			if v.IsNull(uint64(row)) {
+				clear(dest)
+				break
 			}
-			op.simple = op.simple && p.IsSimple()
+			raw := v.GetBytesAt(row)
+			if parsed[j] == nil || last[j] != string(raw) {
+				key := string(raw)
+				path, offset, err := bytejson.ParseJsonPathWithOffset(key)
+				if err != nil {
+					return extractPaths{}, moerr.NewInvalidJSONPathAt(context.Background(), offset)
+				}
+				last[j], parsed[j] = key, &path
+			}
+			dest[j] = parsed[j]
 		}
-		return nil
-	} else {
-		op.simple = true
-		for i := 0; i < length; i++ {
-			strs := op.pathStrs[i*op.npath : (i+1)*op.npath]
-			paths := op.paths[i*op.npath : (i+1)*op.npath]
-			if selectList.Contains(uint64(i)) {
-				for j := 0; j < op.npath; j++ {
-					strs[j] = ""
-					paths[j] = nil
-				}
-				continue
-			}
-			if err := op.buildOnePath(pathWrapers, i, strs, paths); err != nil {
-				return err
-			}
-			for _, p := range paths {
-				if p == nil {
-					continue
-				}
-				op.simple = op.simple && p.IsSimple()
+		for _, path := range dest {
+			if path != nil && !path.IsSimple() {
+				paths.simple = false
+				break
 			}
 		}
 	}
-	return nil
+	if paths.allConst && paths.paths[0] != nil {
+		paths.pathStrs = last
+		op.cached = paths
+	}
+	return paths, nil
 }
 
-func (op *opBuiltInJsonExtract) getPaths(i uint64) []*bytejson.Path {
-	if op.allConst {
-		return op.paths
+func (p *extractPaths) matches(params []*vector.Vector) bool {
+	if len(p.pathStrs) != len(params) {
+		return false
 	}
-	return op.paths[i*uint64(op.npath) : (i+1)*uint64(op.npath)]
+	for j, v := range params {
+		if v.IsNull(0) || p.pathStrs[j] != string(v.GetBytesAt(0)) {
+			return false
+		}
+	}
+	return true
 }
 
-func (op *opBuiltInJsonExtract) buildOnePath(paramWrappers []vector.FunctionParameterWrapper[types.Varlena], i int, strs []string, paths []*bytejson.Path) error {
-	skip := false
-	for j := 0; j < len(paramWrappers); j++ {
-		pathBytes, pIsNull := paramWrappers[j].GetStrValue(uint64(i))
-		if pIsNull {
-			skip = true
-			break
-		}
-
-		strs[j] = string(pathBytes)
-		p, offset, err := bytejson.ParseJsonPathWithOffset(strs[j])
-		if err != nil {
-			return moerr.NewInvalidJSONPathAt(context.Background(), offset)
-		}
-		paths[j] = &p
+func (p *extractPaths) getPaths(row uint64) []*bytejson.Path {
+	if p.allConst {
+		return p.paths
 	}
+	start := int(row) * p.npath
+	return p.paths[start : start+p.npath]
+}
 
-	if skip {
-		for j := 0; j < len(paramWrappers); j++ {
-			strs[j] = ""
-			paths[j] = nil
+func (p *extractPaths) query(binary bool) computeExtractFn {
+	if p.simple {
+		if binary {
+			return computeJsonSimpleWithExists
 		}
+		return computeStringSimpleWithExists
 	}
-
-	return nil
+	if binary {
+		return computeJsonWithExists
+	}
+	return computeStringWithExists
 }
 
 func (op *opBuiltInJsonExtract) jsonExtract(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	var err error
-	var fn computeExtractFn
-
-	jsonVec := parameters[0]
-	jsonWrapper := vector.GenerateFunctionStrParameter(jsonVec)
-	rs := vector.MustFunctionResult[types.Varlena](result)
-
-	if selectList.IgnoreAllRow() {
-		for i := 0; i < length; i++ {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	// build all paths
-	if err = op.buildPath(parameters, length, selectList); err != nil {
-		return err
-	}
-
-	if op.simple {
-		if jsonVec.GetType().Oid == types.T_json {
-			fn = computeJsonSimpleWithExists
-		} else {
-			fn = computeStringSimpleWithExists
-		}
-	} else {
-		if jsonVec.GetType().Oid == types.T_json {
-			fn = computeJsonWithExists
-		} else {
-			fn = computeStringWithExists
-		}
-	}
-
-	for i := uint64(0); i < uint64(length); i++ {
-		if selectList.Contains(i) {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		}
-		jsonBytes, jIsNull := jsonWrapper.GetStrValue(i)
-		if jIsNull {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		}
-
-		paths := op.getPaths(i)
-		if len(paths) == 0 || paths[0] == nil {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		} else {
-			out, exists, err := fn(jsonBytes, paths)
-			if err != nil {
-				return jsonDocumentError(proc.Ctx, jsonBytes, 1, "json_extract")
-			}
-			if !exists {
-				if err = rs.AppendBytes(nil, true); err != nil {
-					return err
-				}
-			} else {
-				if err = rs.AppendByteJson(out, false); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return op.extract(parameters, result, proc, length, selectList, "json_extract")
 }
 
-// JSON_EXTRACT_STRING: extract a string value from a json object
 func (op *opBuiltInJsonExtract) jsonExtractString(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	var err error
-	var fn computeFn
+	return op.extract(parameters, result, proc, length, selectList, "json_extract_string")
+}
 
-	jsonVec := parameters[0]
-	jsonWrapper := vector.GenerateFunctionStrParameter(jsonVec)
-	rs := vector.MustFunctionResult[types.Varlena](result)
+func (op *opBuiltInJsonExtract) jsonExtractFloat64(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return op.extract(parameters, result, proc, length, selectList, "json_extract_float64")
+}
 
-	if selectList.IgnoreAllRow() {
-		for i := 0; i < length; i++ {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
+func (op *opBuiltInJsonExtract) extract(args []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selection *FunctionSelectList, name string) error {
+	var bytesOut *vector.FunctionResult[types.Varlena]
+	var numericOut *vector.FunctionResult[float64]
+	if name == "json_extract_float64" {
+		numericOut = vector.MustFunctionResult[float64](result)
+	} else {
+		bytesOut = vector.MustFunctionResult[types.Varlena](result)
+	}
+	if length == 0 || selection.skipsBatch(length) {
+		if numericOut != nil {
+			numericOut.SetNullResult(uint64(length))
+		} else {
+			bytesOut.SetNullResult(uint64(length))
 		}
 		return nil
 	}
-
-	// build all paths
-	if err = op.buildPath(parameters, length, selectList); err != nil {
+	paths, err := op.buildPath(args[1:], length, selection)
+	if err != nil {
+		if name == "json_extract" {
+			return err
+		}
 		return moerr.NewInvalidJSONPath(proc.Ctx)
 	}
-
-	if !op.simple || op.npath > 1 {
-		return moerr.NewInvalidInput(proc.Ctx, "json_extract_string should use a path that retrives a single value")
+	if name != "json_extract" && (!paths.simple || paths.npath > 1) {
+		return moerr.NewInvalidInput(proc.Ctx, name+" should use a path that retrives a single value")
 	}
-	if jsonVec.GetType().Oid == types.T_json {
-		fn = computeJsonSimple
-	} else {
-		fn = computeStringSimple
-	}
-
+	query := paths.query(args[0].GetType().Oid == types.T_json)
+	result.UseOptFunctionParamFrame(1)
+	docs := vector.OptGetBytesParamFromWrapper(result, 0, args[0])
 	for i := uint64(0); i < uint64(length); i++ {
-		if selectList.Contains(i) {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		}
-		jsonBytes, jIsNull := jsonWrapper.GetStrValue(i)
-		if jIsNull {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		}
-
-		paths := op.getPaths(i)
-		if len(paths) == 0 || paths[0] == nil {
-			if err = rs.AppendBytes(nil, true); err != nil {
-				return err
-			}
-			continue
-		} else {
-			out, err := fn(jsonBytes, paths)
-			if err != nil {
-				return moerr.NewInvalidJSONTextInParam(proc.Ctx, 1, "json_extract_string")
-			}
-			if out.IsNull() {
-				if err = rs.AppendBytes(nil, true); err != nil {
-					return err
-				}
-			} else {
-				switch out.Type {
-				case bytejson.TpCodeString, bytejson.TpCodeDate, bytejson.TpCodeTime, bytejson.TpCodeDatetime, bytejson.TpCodeBlob, bytejson.TpCodeOpaque, bytejson.TpCodeBit:
-					outstr, err := out.Unquote()
-					if err != nil {
-						return err
+		var value bytejson.ByteJson
+		var exists bool
+		row := paths.getPaths(i)
+		if !selection.Contains(i) && len(row) > 0 && row[0] != nil {
+			if raw, null := docs.GetStrValue(i); !null {
+				value, exists, err = query(raw, row)
+				if err != nil {
+					if name == "json_extract" {
+						return jsonDocumentError(proc.Ctx, raw, 1, name)
 					}
-					if err = rs.AppendBytes([]byte(outstr), false); err != nil {
-						return err
-					}
-				default:
-					// append null
-					if err = rs.AppendBytes(nil, true); err != nil {
-						return err
-					}
+					return moerr.NewInvalidJSONTextInParam(proc.Ctx, 1, name)
 				}
 			}
+		}
+		switch {
+		case numericOut != nil:
+			err = appendExtractNumber(numericOut, value, exists)
+		case !exists:
+			err = bytesOut.AppendBytes(nil, true)
+		case name == "json_extract":
+			err = bytesOut.AppendByteJson(value, false)
+		default:
+			err = appendExtractString(bytesOut, value)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// JSON_EXTRACT_FLOAT64: extract a float64 value from a json object
-func (op *opBuiltInJsonExtract) jsonExtractFloat64(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	var err error
-	var fn computeFn
-
-	jsonVec := parameters[0]
-	jsonWrapper := vector.GenerateFunctionStrParameter(jsonVec)
-	rs := vector.MustFunctionResult[float64](result)
-
-	if selectList.IgnoreAllRow() {
-		for i := 0; i < length; i++ {
-			if err = rs.Append(0, true); err != nil {
-				return err
-			}
+func appendExtractString(out *vector.FunctionResult[types.Varlena], v bytejson.ByteJson) error {
+	switch v.Type {
+	case bytejson.TpCodeString, bytejson.TpCodeDate, bytejson.TpCodeTime, bytejson.TpCodeDatetime, bytejson.TpCodeBlob, bytejson.TpCodeOpaque, bytejson.TpCodeBit:
+		text, err := v.Unquote()
+		if err != nil {
+			return err
 		}
-		return nil
+		return out.AppendBytes([]byte(text), false)
+	default:
+		return out.AppendBytes(nil, true)
 	}
+}
 
-	// build all paths
-	if err = op.buildPath(parameters, length, selectList); err != nil {
-		return moerr.NewInvalidJSONPath(proc.Ctx)
+func appendExtractNumber(out *vector.FunctionResult[float64], v bytejson.ByteJson, exists bool) error {
+	if !exists {
+		return out.Append(0, true)
 	}
-	if !op.simple || op.npath > 1 {
-		return moerr.NewInvalidInput(proc.Ctx, "json_extract_float64 should use a path that retrives a single value")
-	}
-
-	if jsonVec.GetType().Oid == types.T_json {
-		fn = computeJsonSimple
-	} else {
-		fn = computeStringSimple
-	}
-
-	for i := uint64(0); i < uint64(length); i++ {
-		if selectList.Contains(i) {
-			if err = rs.Append(0, true); err != nil {
-				return err
-			}
-			continue
+	switch v.Type {
+	case bytejson.TpCodeInt64:
+		return out.Append(float64(v.GetInt64()), false)
+	case bytejson.TpCodeUint64:
+		return out.Append(float64(v.GetUint64()), false)
+	case bytejson.TpCodeFloat64:
+		return out.Append(v.GetFloat64(), false)
+	case bytejson.TpCodeDecimal:
+		x, err := strconv.ParseFloat(string(v.GetString()), 64)
+		if err != nil {
+			return err
 		}
-		jsonBytes, jIsNull := jsonWrapper.GetStrValue(i)
-		if jIsNull {
-			if err = rs.Append(0, true); err != nil {
-				return err
-			}
-			continue
-		}
-
-		paths := op.getPaths(i)
-		if len(paths) == 0 || paths[0] == nil {
-			if err = rs.Append(0, true); err != nil {
-				return err
-			}
-			continue
-		} else {
-			out, err := fn(jsonBytes, paths)
-			if err != nil {
-				return moerr.NewInvalidJSONTextInParam(proc.Ctx, 1, "json_extract_float64")
-			}
-			if out.IsNull() {
-				if err = rs.Append(0, true); err != nil {
-					return err
-				}
-			} else {
-				var fv float64
-				// XXX: here we expect we can get a single numeric value, and we expect we can cast
-				// it to the target type. No error checking for overflow etc.  Seems this is what
-				// customer wants.  If this is not true, we should do a strict, type, range checked
-				// version and a try_json_extract_value version for the current behavior.
-				switch out.Type {
-				case bytejson.TpCodeInt64:
-					fv = float64(out.GetInt64())
-				case bytejson.TpCodeUint64:
-					fv = float64(out.GetUint64())
-				case bytejson.TpCodeFloat64:
-					fv = out.GetFloat64()
-				case bytejson.TpCodeDecimal:
-					fv, err = strconv.ParseFloat(string(out.GetString()), 64)
-					if err != nil {
-						return err
-					}
-				default:
-					// append null
-					if err = rs.Append(0, true); err != nil {
-						return err
-					}
-					continue
-				}
-				if err = rs.Append(fv, false); err != nil {
-					return err
-				}
-			}
-		}
+		return out.Append(x, false)
+	default:
+		return out.Append(0, true)
 	}
-	return nil
 }
 
 type opBuiltInJsonSet struct {

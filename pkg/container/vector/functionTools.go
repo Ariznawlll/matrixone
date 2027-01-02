@@ -617,7 +617,7 @@ func newResultFunc[T types.FixedSizeT](
 }
 
 func (fr *FunctionResult[T]) UseOptFunctionParamFrame(paramCount int) {
-	if fr.convenientParam == nil {
+	if len(fr.convenientParam) < paramCount {
 		fr.convenientParam = make([]reusableParameterWrapper, paramCount)
 	}
 }
