@@ -35,7 +35,6 @@ package types
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -75,23 +74,12 @@ func (ts Timestamp) String() string {
 // String2 stringify timestamp, including its fractional seconds precision part(fsp)
 func (ts Timestamp) String2(loc *time.Location, scale int32) string {
 	if ts == ZeroTimestamp {
-		if scale > 0 {
-			return "0000-00-00 00:00:00." + strings.Repeat("0", int(scale))
-		}
-		return "0000-00-00 00:00:00"
+		return ZeroDatetime.String2(scale)
 	}
 	t := time.UnixMicro(int64(ts) - unixEpochMicroSecs).In(loc)
 	y, m, d := t.Date()
-	hour, minute, sec := t.Clock()
-	if scale > 0 {
-		msec := t.Nanosecond() / 1000
-		msecInstr := fmt.Sprintf("%06d", msec)
-		msecInstr = msecInstr[:scale]
-
-		return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d"+"."+msecInstr, y, m, d, hour, minute, sec)
-	}
-
-	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", y, m, d, hour, minute, sec)
+	h, min, sec := t.Clock()
+	return formatDatetimeFields(y, int(m), d, h, min, sec, t.Nanosecond()/1000, scale)
 }
 
 func (ts Timestamp) Unix() int64 {
