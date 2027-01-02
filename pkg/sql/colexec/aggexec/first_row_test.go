@@ -18,14 +18,13 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFirstRowMergePreservesWholeNullableTuple(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 	a, b := vector.NewVec(types.T_int32.ToType()), vector.NewVec(types.T_int32.ToType())
 	t.Cleanup(func() { a.Free(mp); b.Free(mp) })
@@ -90,7 +89,7 @@ func TestFirstRowMergePreservesWholeNullableTuple(t *testing.T) {
 }
 
 func TestFirstRowPreservesPhysicalType(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 	for _, oid := range []types.T{types.T_geometry, types.T_geometry32, types.T_array_float32} {
 		t.Run(oid.String(), func(t *testing.T) {

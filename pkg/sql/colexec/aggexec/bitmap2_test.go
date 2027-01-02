@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/RoaringBitmap/roaring/v2"
-	"github.com/matrixorigin/matrixone/pkg/common"
 	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
@@ -61,44 +60,38 @@ func checkBitmap(t *testing.T, vec *vector.Vector, idx int, expected []uint32) {
 }
 
 func TestBitmapConstructExec(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	vec1, vec2 := buildTestBitmapVecs(t, mp)
+	defer vec1.Free(mp)
+	defer vec2.Free(mp)
 
 	t.Run("BulkFill", func(t *testing.T) {
-		curNB := mp.CurrNB()
+		checkAggPoolBalance(t, mp)
 		exec := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer exec.Free()
 		exec.GetOptResult().modifyChunkSize(1)
 		require.NoError(t, exec.GroupGrow(1))
 		require.NoError(t, exec.BulkFill(0, []*vector.Vector{vec1}))
 		require.NoError(t, exec.BulkFill(0, []*vector.Vector{vec2}))
 		results, err := exec.Flush()
 		require.NoError(t, err)
+		defer freeAggVectors(mp, results)
 		require.Len(t, results, 1)
 		checkBitmap(t, results[0], 0, []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
-
-		exec.Free()
-		for _, result := range results {
-			result.Free(mp)
-		}
-		require.Equal(t, curNB, mp.CurrNB())
 	})
 
 	t.Run("BatchFill", func(t *testing.T) {
-		curNB := mp.CurrNB()
+		checkAggPoolBalance(t, mp)
 		exec := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer exec.Free()
 		require.NoError(t, exec.GroupGrow(1))
 		require.NoError(t, exec.BatchFill(0, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, []*vector.Vector{vec1}))
 		require.NoError(t, exec.BatchFill(0, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, []*vector.Vector{vec2}))
 		results, err := exec.Flush()
 		require.NoError(t, err)
+		defer freeAggVectors(mp, results)
 		require.Len(t, results, 1)
 		checkBitmap(t, results[0], 0, []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
-
-		exec.Free()
-		for _, result := range results {
-			result.Free(mp)
-		}
-		require.Equal(t, curNB, mp.CurrNB())
 	})
 
 	t.Run("MarshalNilState", func(t *testing.T) {
@@ -120,56 +113,56 @@ func TestBitmapConstructExec(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				curNB := mp.CurrNB()
+				checkAggPoolBalance(t, mp)
 				vec := testutil.NewUInt64Vector(2, types.T_uint64.ToType(), mp, false, []bool{false, true}, []uint64{42, 99})
+				defer vec.Free(mp)
 				exec := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+				defer exec.Free()
 				restored := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+				defer restored.Free()
 
 				require.NoError(t, exec.GroupGrow(2))
 				require.NoError(t, exec.BatchFill(0, []uint64{1, 2}, []*vector.Vector{vec}))
 
-				buf := bytes.NewBuffer(make([]byte, 0, common.MiB))
+				buf := new(bytes.Buffer)
 				require.NoError(t, tc.save(exec, buf))
 				require.NoError(t, restored.UnmarshalFromReader(bytes.NewReader(buf.Bytes()), mp))
 
 				results, err := restored.Flush()
 				require.NoError(t, err)
+				defer freeAggVectors(mp, results)
 				require.Len(t, results, 1)
 				checkBitmap(t, results[0], 0, []uint32{42})
 				require.True(t, results[0].IsNull(1))
-
-				vec.Free(mp)
-				exec.Free()
-				restored.Free()
-				for _, result := range results {
-					result.Free(mp)
-				}
-				require.Equal(t, curNB, mp.CurrNB())
 			})
 		}
 	})
 
 	t.Run("Merge", func(t *testing.T) {
-		curNB := mp.CurrNB()
+		checkAggPoolBalance(t, mp)
 		execa1 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execa1.Free()
 		execa2 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execa2.Free()
 		execa1.GetOptResult().modifyChunkSize(1)
 		execa2.GetOptResult().modifyChunkSize(1)
 		require.NoError(t, execa1.GroupGrow(1))
 		require.NoError(t, execa2.GroupGrow(1))
 
 		execb1 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execb1.Free()
 		execb2 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execb2.Free()
 		execb1.GetOptResult().modifyChunkSize(1)
-		execb1.GroupGrow(1)
+		require.NoError(t, execb1.GroupGrow(1))
 		execb2.GetOptResult().modifyChunkSize(1)
-		execb2.GroupGrow(1)
+		require.NoError(t, execb2.GroupGrow(1))
 
 		require.NoError(t, execa1.BulkFill(0, []*vector.Vector{vec1}))
 		require.NoError(t, execa2.BulkFill(0, []*vector.Vector{vec2}))
 
-		buf1 := bytes.NewBuffer(make([]byte, 0, common.MiB))
-		buf2 := bytes.NewBuffer(make([]byte, 0, common.MiB))
+		buf1 := new(bytes.Buffer)
+		buf2 := new(bytes.Buffer)
 
 		err := execa1.SaveIntermediateResultOfChunk(0, buf1)
 		require.NoError(t, err)
@@ -184,64 +177,54 @@ func TestBitmapConstructExec(t *testing.T) {
 		err = execb2.UnmarshalFromReader(r2, mp)
 		require.NoError(t, err)
 
-		execb1.Merge(execb2, 0, 0)
+		require.NoError(t, execb1.Merge(execb2, 0, 0))
 		results, err := execb1.Flush()
 		require.NoError(t, err)
+		defer freeAggVectors(mp, results)
 		require.Len(t, results, 1)
 		checkBitmap(t, results[0], 0, []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
-
-		execa1.Free()
-		execa2.Free()
-		execb1.Free()
-		execb2.Free()
-		for _, result := range results {
-			result.Free(mp)
-		}
-		require.Equal(t, curNB, mp.CurrNB())
 	})
 
 	t.Run("SaveIntermediateWithNilMobs", func(t *testing.T) {
-		curNB := mp.CurrNB()
+		checkAggPoolBalance(t, mp)
 		exec := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer exec.Free()
 		require.NoError(t, exec.GroupGrow(4))
 		// Only fill groups 1 and 3, leaving groups 2 and 4 with nil mobs entries.
 		require.NoError(t, exec.BatchFill(0, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, []*vector.Vector{vec1}))
 		require.NoError(t, exec.BatchFill(0, []uint64{3, 3, 3, 3, 3, 3, 3, 3, 3, 3}, []*vector.Vector{vec2}))
 
-		buf := bytes.NewBuffer(make([]byte, 0, common.MiB))
+		buf := new(bytes.Buffer)
 		require.NoError(t, exec.SaveIntermediateResultOfChunk(0, buf))
 
 		execb := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execb.Free()
 		r := bytes.NewReader(buf.Bytes())
 		require.NoError(t, execb.UnmarshalFromReader(r, mp))
 
 		results, err := execb.Flush()
 		require.NoError(t, err)
+		defer freeAggVectors(mp, results)
 		require.Len(t, results, 1)
 		checkBitmap(t, results[0], 0, []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 		require.True(t, results[0].IsNull(1))
 		checkBitmap(t, results[0], 2, []uint32{3, 4, 5, 6, 8, 9, 10, 11})
 		require.True(t, results[0].IsNull(3))
-
-		exec.Free()
-		execb.Free()
-		for _, result := range results {
-			result.Free(mp)
-		}
-		require.Equal(t, curNB, mp.CurrNB())
 	})
 
 	t.Run("BatchMerge", func(t *testing.T) {
-		curNB := mp.CurrNB()
+		checkAggPoolBalance(t, mp)
 		execa1 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execa1.Free()
 		execa2 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execa2.Free()
 		require.NoError(t, execa1.GroupGrow(1))
 		require.NoError(t, execa2.GroupGrow(1))
 		require.NoError(t, execa1.BatchFill(0, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, []*vector.Vector{vec1}))
 		require.NoError(t, execa2.BatchFill(0, []uint64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, []*vector.Vector{vec2}))
 
-		buf1 := bytes.NewBuffer(make([]byte, 0, common.MiB))
-		buf2 := bytes.NewBuffer(make([]byte, 0, common.MiB))
+		buf1 := new(bytes.Buffer)
+		buf2 := new(bytes.Buffer)
 
 		err := execa1.SaveIntermediateResult(1, [][]uint8{{1}}, buf1)
 		require.NoError(t, err)
@@ -249,7 +232,9 @@ func TestBitmapConstructExec(t *testing.T) {
 		require.NoError(t, err)
 
 		execb1 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execb1.Free()
 		execb2 := makeBmpConstructExec(mp, AggIdOfBitmapConstruct, types.T_uint64.ToType())
+		defer execb2.Free()
 
 		r1 := bytes.NewReader(buf1.Bytes())
 		r2 := bytes.NewReader(buf2.Bytes())
@@ -259,25 +244,17 @@ func TestBitmapConstructExec(t *testing.T) {
 		err = execb2.UnmarshalFromReader(r2, mp)
 		require.NoError(t, err)
 
-		execb1.BatchMerge(execb2, 0, []uint64{1})
+		require.NoError(t, execb1.BatchMerge(execb2, 0, []uint64{1}))
 		results, err := execb1.Flush()
 		require.NoError(t, err)
+		defer freeAggVectors(mp, results)
 		require.Len(t, results, 1)
 		checkBitmap(t, results[0], 0, []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
-
-		execa1.Free()
-		execa2.Free()
-		execb1.Free()
-		execb2.Free()
-		for _, result := range results {
-			result.Free(mp)
-		}
-		require.Equal(t, curNB, mp.CurrNB())
 	})
 }
 
 func TestBitmapConstructSaveIntermediateResultOfChunkMinimal(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	vec := testutil.NewUInt64Vector(
 		1,
 		types.T_uint64.ToType(),
@@ -299,7 +276,7 @@ func TestBitmapConstructSaveIntermediateResultOfChunkMinimal(t *testing.T) {
 }
 
 func TestAggStateMarshalerUnmarshalerErrorPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	expectedErr := errors.New("expected marshaler error")
 	info := aggInfo{
 		makeMarshalerUnmarshaler: makeBmpMarshalerUnmarshaler,

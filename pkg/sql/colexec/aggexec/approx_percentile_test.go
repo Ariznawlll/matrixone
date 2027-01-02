@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
@@ -274,7 +273,7 @@ func TestPercentileDecimal128Vals_EdgeCases(t *testing.T) {
 }
 
 func TestPercentileDecimal128MaxPrecisionEndpoints(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	values := NewVectors[types.Decimal128](types.New(types.T_decimal128, 38, 0))
 	t.Cleanup(func() {
 		values.Free(mp)
@@ -332,7 +331,7 @@ func TestPercentileDecimal128ScaleBoundaries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			values := NewVectors[types.Decimal128](tt.typ)
 			t.Cleanup(func() {
 				values.Free(mp)
@@ -372,7 +371,7 @@ func TestApproxPercentileReturnType(t *testing.T) {
 }
 
 func TestApproxPercentileExecAcrossSupportedTypes(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	cases := []struct {
 		name   string
@@ -430,8 +429,7 @@ func TestApproxPercentileExecAcrossSupportedTypes(t *testing.T) {
 }
 
 func TestApproxPercentileExec_MaxPrecisionDecimal(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	tests := []struct {
 		name   string
@@ -512,7 +510,7 @@ func TestApproxPercentileExec_MaxPrecisionDecimal(t *testing.T) {
 }
 
 func TestApproxPercentileExec_DifferentPercentiles(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	cases := []struct {
 		label string
@@ -547,7 +545,7 @@ func TestApproxPercentileExec_DifferentPercentiles(t *testing.T) {
 }
 
 func TestApproxPercentileExec_Float64ExtremeInterpolation(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	exec, err := makeApproxPercentile(mp, 1, false, types.T_float64.ToType())
 	require.NoError(t, err)
 	require.NoError(t, exec.GroupGrow(1))
@@ -593,8 +591,8 @@ func TestApproxPercentileExec_Float64InfiniteEndpoints(t *testing.T) {
 		{name: "opposite endpoints p100", values: []float64{math.Inf(-1), math.Inf(1)}, percentile: "1", wantInf: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
-			defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+			mp := newAggTestPool(t)
+
 			exec, err := makeApproxPercentile(mp, 1, false, types.T_float64.ToType())
 			require.NoError(t, err)
 			defer exec.Free()
@@ -619,8 +617,8 @@ func TestApproxPercentileExec_Float64InfiniteEndpoints(t *testing.T) {
 
 func TestApproxPercentileExec_Fill(t *testing.T) {
 	t.Run("const row uses physical index zero", func(t *testing.T) {
-		mp := mpool.MustNewZero()
-		defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+		mp := newAggTestPool(t)
+
 		exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_float64.ToType())
 		require.NoError(t, err)
 		defer exec.Free()
@@ -638,8 +636,8 @@ func TestApproxPercentileExec_Fill(t *testing.T) {
 	})
 
 	t.Run("null row does not create a value", func(t *testing.T) {
-		mp := mpool.MustNewZero()
-		defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+		mp := newAggTestPool(t)
+
 		exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_float64.ToType())
 		require.NoError(t, err)
 		defer exec.Free()
@@ -657,7 +655,7 @@ func TestApproxPercentileExec_Fill(t *testing.T) {
 }
 
 func TestApproxPercentileExec_DistinctNotSupported(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	_, err := makeApproxPercentile(mp, 1, true, types.T_int64.ToType())
 	require.Error(t, err)
@@ -665,7 +663,7 @@ func TestApproxPercentileExec_DistinctNotSupported(t *testing.T) {
 }
 
 func TestApproxPercentileExec_UnsupportedType(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	_, err := makeApproxPercentile(mp, 1, false, types.T_varchar.ToType())
 	require.Error(t, err)
@@ -673,7 +671,7 @@ func TestApproxPercentileExec_UnsupportedType(t *testing.T) {
 }
 
 func TestApproxPercentileExec_SetExtraInformation_Invalid(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, 1, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -705,10 +703,7 @@ func TestApproxPercentileExec_SetExtraInformation_Invalid(t *testing.T) {
 }
 
 func TestApproxPercentileExec_MultipleGroups(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -737,10 +732,7 @@ func TestApproxPercentileExec_MultipleGroups(t *testing.T) {
 }
 
 func TestApproxPercentileExec_NullHandling(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_float64.ToType())
 	require.NoError(t, err)
@@ -763,10 +755,7 @@ func TestApproxPercentileExec_NullHandling(t *testing.T) {
 }
 
 func TestApproxPercentileExec_EmptyGroup(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -783,10 +772,7 @@ func TestApproxPercentileExec_EmptyGroup(t *testing.T) {
 }
 
 func TestApproxPercentileExec_BatchMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -821,10 +807,7 @@ func TestApproxPercentileExec_BatchMerge(t *testing.T) {
 }
 
 func TestApproxPercentileExec_Merge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -855,10 +838,7 @@ func TestApproxPercentileExec_Merge(t *testing.T) {
 }
 
 func TestApproxPercentileExec_BatchMerge_DifferentPercentile(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -889,10 +869,7 @@ func TestApproxPercentileExec_BatchMerge_DifferentPercentile(t *testing.T) {
 }
 
 func TestApproxPercentileExec_IntermediateRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -938,8 +915,8 @@ func TestApproxPercentileExec_Float64InfiniteMergeRoundTrip(t *testing.T) {
 		{name: "opposite right endpoint", left: math.Inf(-1), right: math.Inf(1), percentile: "1", wantInf: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
-			defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+			mp := newAggTestPool(t)
+
 			left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_float64.ToType())
 			require.NoError(t, err)
 			defer left.Free()
@@ -978,10 +955,7 @@ func TestApproxPercentileExec_Float64InfiniteMergeRoundTrip(t *testing.T) {
 }
 
 func TestApproxPercentileExec_DecimalMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal64, 10, 2)
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, typ)
@@ -1012,10 +986,7 @@ func TestApproxPercentileExec_DecimalMerge(t *testing.T) {
 }
 
 func TestApproxPercentileExec_P95LargerDataset(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -1036,10 +1007,7 @@ func TestApproxPercentileExec_P95LargerDataset(t *testing.T) {
 }
 
 func TestApproxPercentileExec_Decimal128WithP75(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal128, 20, 2)
 	exec, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, typ)
@@ -1062,10 +1030,7 @@ func TestApproxPercentileExec_Decimal128WithP75(t *testing.T) {
 }
 
 func TestApproxPercentileExec_DecimalBatchMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal64, 10, 2)
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, typ)
@@ -1099,10 +1064,7 @@ func TestApproxPercentileExec_DecimalBatchMerge(t *testing.T) {
 }
 
 func TestApproxPercentileExec_Decimal128Merge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal128, 20, 2)
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, typ)
@@ -1133,8 +1095,7 @@ func TestApproxPercentileExec_Decimal128Merge(t *testing.T) {
 }
 
 func TestApproxPercentileExec_LargeDecimalDoesNotUseFloat64(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	tests := []struct {
 		name   string
@@ -1206,8 +1167,7 @@ func mustDecimal64sWithType(t *testing.T, precision, scale int32, values ...stri
 }
 
 func TestApproxPercentileExec_BoundedSketchPartialMerge10K(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	const (
 		rowCount = 10_000
@@ -1282,7 +1242,7 @@ func TestApproxPercentileExec_BoundedSketchPartialMerge10K(t *testing.T) {
 }
 
 func TestApproxPercentileExec_RejectsDifferentMergeConfig(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	left, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
 	require.NoError(t, err)
 	right, err := makeApproxPercentile(mp, AggIdOfApproxPercentile, false, types.T_int64.ToType())
@@ -1297,8 +1257,7 @@ func TestApproxPercentileExec_RejectsDifferentMergeConfig(t *testing.T) {
 }
 
 func TestQuantileSketchMPoolLifecycle(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	left := newQuantileSketch[int64](mp, orderedCompare[int64])
 	right := newQuantileSketch[int64](mp, orderedCompare[int64])
@@ -1333,8 +1292,7 @@ func TestQuantileSketchMPoolLifecycle(t *testing.T) {
 }
 
 func TestQuantileSketchMergeEmptyParityLevelIntoEmptyDestination(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	dst := newQuantileSketch[int64](mp, orderedCompare[int64])
 	src := newQuantileSketch[int64](mp, orderedCompare[int64])

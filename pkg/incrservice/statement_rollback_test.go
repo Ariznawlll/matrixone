@@ -20,15 +20,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/matrixorigin/matrixone/pkg/catalog"
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
 	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
-	"github.com/matrixorigin/matrixone/pkg/defines"
-	"github.com/matrixorigin/matrixone/pkg/pb/timestamp"
+
 	"github.com/matrixorigin/matrixone/pkg/txn/client"
 	"github.com/matrixorigin/matrixone/pkg/txn/rpc"
 	"github.com/stretchr/testify/require"
@@ -96,17 +94,16 @@ func (op *statementTestTxn) checkpoint(store *memStore) func() {
 	}
 }
 
-func TestR4StatementRollbackRename(t *testing.T) {
+func TestStatementRollbackRename(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, path := range []string{"case-only", "committed", "creator", "private", "reset"} {
 			t.Run(path, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore().(*memStore)
 				s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 				defer s.Close()
-				raw, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				raw := newServiceTxn(t, ctx, tc)
 				defer raw.Rollback(ctx)
 				op := &statementTestTxn{raw, &statementTestWorkspace{}}
 				var epoch uint32
@@ -116,7 +113,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 					require.NoError(t, s.Create(ctx, 0, cols, op))
 				} else {
 					require.NoError(t, store.Create(ctx, 0, cols, nil))
-					reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64)
+					requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64)
 				}
 				op.workspace.nextStatement()
 				switch path {
@@ -129,7 +126,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 					epoch = 1
 				}
 				op.workspace.nextStatement()
-				last := reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
+				last := requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64)
 				rollback := op.checkpoint(store)
 				failedName := "failed"
 				if path == "case-only" {
@@ -146,7 +143,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 					// build that could incidentally mask the staged epoch.
 					require.NoError(t, raw.Commit(ctx))
 					require.Equal(t, epoch, s.getTableCache(0).epoch())
-					require.Equal(t, last+1, reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
+					require.Equal(t, last+1, requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
 					return
 				}
 				view := WithAutoIncrementEpoch(ctx, epoch, op)
@@ -156,27 +153,26 @@ func TestR4StatementRollbackRename(t *testing.T) {
 				next, err = s.CurrentValueByIndex(view, 0, 0)
 				require.NoError(t, err)
 				require.Equal(t, last+1, next)
-				require.Equal(t, last+1, reviewInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
+				require.Equal(t, last+1, requireInsertID[int64](t, ctx, s, op, epoch, types.T_int64))
 				op.workspace.nextStatement()
 				require.NoError(t, raw.Commit(ctx))
 				require.Equal(t, epoch, s.getTableCache(0).epoch())
-				require.Equal(t, last+2, reviewInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
+				require.Equal(t, last+2, requireInsertID[int64](t, ctx, s, nil, epoch, types.T_int64))
 			})
 		}
 		t.Run("close-during-rollback", func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			store := NewMemStore().(*memStore)
 			s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
 			defer s.Close()
 			require.NoError(t, store.Create(ctx, 0, []AutoColumn{{ColName: "id", Step: 1}}, nil))
-			raw, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			raw := newServiceTxn(t, ctx, tc)
 			defer raw.Rollback(ctx)
 			op := &statementTestTxn{raw, &statementTestWorkspace{}}
 			require.NoError(t, s.SetOffset(WithAutoIncrementEpoch(ctx, 1, op), 0, "id", 49, op))
 			op.workspace.nextStatement()
-			require.Equal(t, uint64(50), reviewInsertID[int64](t, ctx, s, op, 1, types.T_int64))
+			require.Equal(t, uint64(50), requireInsertID[int64](t, ctx, s, op, 1, types.T_int64))
 			rollback := op.checkpoint(store)
 			require.NoError(t, s.RenameColumn(WithAutoIncrementRenameEpoch(ctx, 1, 2, op), 0, "id", "new_id", 0, op))
 			start := make(chan struct{})
@@ -193,7 +189,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 			require.Empty(t, s.mu.coldBuilds)
 		})
 		t.Run("legacy-displacement", func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+			ctx, cancel := serviceTestContext(t.Context())
 			defer cancel()
 			store := NewMemStore().(*memStore)
 			s := NewIncrService("", store, Config{CountPerAllocate: 10}).(*service)
@@ -202,8 +198,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 				{ColName: "id", catalogName: "a", ColIndex: 0, Offset: 100, Step: 1},
 				{ColName: "b", ColIndex: 1, Offset: 500, Step: 1},
 			}, nil))
-			raw, err := tc.New(ctx, timestamp.Timestamp{})
-			require.NoError(t, err)
+			raw := newServiceTxn(t, ctx, tc)
 			defer raw.Rollback(ctx)
 			op := &statementTestTxn{raw, &statementTestWorkspace{}}
 			rollback := op.checkpoint(store)
@@ -214,7 +209,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "id", cols[0].ColName)
 			require.Equal(t, "b", cols[1].ColName)
-			ids, err := r4InsertPair(ctx, s, nil, 0, 1, false, types.T_int64)
+			ids, err := insertAutoColumnPair(ctx, s, nil, 0, 1, false, types.T_int64)
 			require.NoError(t, err)
 			require.Equal(t, []int64{101}, ids)
 			next, err := s.CurrentValueByIndex(WithAutoIncrementEpoch(ctx, 0, nil), 0, 1)
@@ -224,7 +219,7 @@ func TestR4StatementRollbackRename(t *testing.T) {
 	})
 }
 
-func r4InsertPair(ctx context.Context, s *service, op client.TxnOperator, epoch uint32, rows int, autoSecond bool, typ types.T) ([]int64, error) {
+func insertAutoColumnPair(ctx context.Context, s *service, op client.TxnOperator, epoch uint32, rows int, autoSecond bool, typ types.T) ([]int64, error) {
 	mp := mpool.MustNewZero()
 	defer mpool.DeleteMPool(mp)
 	a, b := vector.NewVec(types.T_int64.ToType()), vector.NewVec(typ.ToType())
@@ -251,7 +246,7 @@ func r4InsertPair(ctx context.Context, s *service, op client.TxnOperator, epoch 
 	return slices.Clone(vector.MustFixedColWithTypeCheck[int64](a)), nil
 }
 
-func TestR4StatementRollbackPrivateGrants(t *testing.T) {
+func TestStatementRollbackPrivateGrants(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, path := range []string{"creator", "rename", "reset"} {
 			for _, scenario := range []struct {
@@ -264,15 +259,14 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 				{"downstream-refill", false, true},
 			} {
 				t.Run(path+"/"+scenario.name, func(t *testing.T) {
-					ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+					ctx, cancel := serviceTestContext(t.Context())
 					defer cancel()
 					store := NewMemStore().(*memStore)
 					s := NewIncrService("", store, Config{CountPerAllocate: 4}).(*service)
 					defer s.Close()
 					cold := NewIncrService("", store, Config{CountPerAllocate: 4}).(*service)
 					defer cold.Close()
-					raw, err := tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					raw := newServiceTxn(t, ctx, tc)
 					defer raw.Rollback(ctx)
 					op := &statementTestTxn{raw, &statementTestWorkspace{}}
 					cols := []AutoColumn{{ColName: "id", Step: 1}, {ColName: "b", ColIndex: 1, Step: 1, Offset: 127, onDemand: true}}
@@ -296,7 +290,7 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 					// Exercise both the first lazy grant and a refill
 					// after an earlier successful statement.
 					if scenario.prior {
-						earlier, err := r4InsertPair(ctx, s, op, epoch, 1, false, types.T_int8)
+						earlier, err := insertAutoColumnPair(ctx, s, op, epoch, 1, false, types.T_int8)
 						require.NoError(t, err)
 						require.Equal(t, next, earlier[0])
 						next++
@@ -305,7 +299,7 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 					require.NoError(t, err)
 					rollback := op.checkpoint(store)
 					if scenario.overflow {
-						_, err = r4InsertPair(ctx, s, op, epoch, 5, true, types.T_int8)
+						_, err = insertAutoColumnPair(ctx, s, op, epoch, 5, true, types.T_int8)
 						require.Error(t, err)
 					} else {
 						// Two operators in the same statement must share
@@ -314,7 +308,7 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 						errs := make(chan error, 2)
 						for range 2 {
 							wg.Go(func() {
-								_, err := r4InsertPair(ctx, s, op, epoch, 5, false, types.T_int8)
+								_, err := insertAutoColumnPair(ctx, s, op, epoch, 5, false, types.T_int8)
 								errs <- err
 							})
 						}
@@ -332,10 +326,10 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 					durable, err := store.GetColumns(ctx, 0, nil)
 					require.NoError(t, err)
 					require.Equal(t, before, durable)
-					warmIDs, err := r4InsertPair(ctx, s, nil, epoch, 1, false, types.T_int8)
+					warmIDs, err := insertAutoColumnPair(ctx, s, nil, epoch, 1, false, types.T_int8)
 					require.NoError(t, err)
 					require.Equal(t, next, warmIDs[0])
-					coldIDs, err := r4InsertPair(ctx, cold, nil, epoch, 2, false, types.T_int8)
+					coldIDs, err := insertAutoColumnPair(ctx, cold, nil, epoch, 2, false, types.T_int8)
 					require.NoError(t, err)
 					require.Greater(t, coldIDs[0], max(warmIDs[0], int64(before[0].Offset)))
 					require.Greater(t, coldIDs[1], coldIDs[0])
@@ -345,18 +339,17 @@ func TestR4StatementRollbackPrivateGrants(t *testing.T) {
 	})
 }
 
-func TestR5StatementRollbackReloadCreator(t *testing.T) {
+func TestStatementRollbackReloadCreator(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, scenario := range []string{"before-capture", "after-capture", "after-capture-replacement"} {
 			for _, ending := range []string{"commit", "rollback", "close"} {
 				t.Run(scenario+"/"+ending, func(t *testing.T) {
-					ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+					ctx, cancel := serviceTestContext(t.Context())
 					defer cancel()
 					store := NewMemStore().(*memStore)
 					s := NewIncrService("", store, Config{CountPerAllocate: 4}).(*service)
 					defer s.Close()
-					raw, err := tc.New(ctx, timestamp.Timestamp{})
-					require.NoError(t, err)
+					raw := newServiceTxn(t, ctx, tc)
 					defer raw.Rollback(ctx)
 					op := &statementTestTxn{raw, &statementTestWorkspace{}}
 					cols := []AutoColumn{{ColName: "id", Step: 1}, {ColName: "b", ColIndex: 1, Step: 1}}
@@ -366,12 +359,12 @@ func TestR5StatementRollbackReloadCreator(t *testing.T) {
 
 					undo := op.checkpoint(store)
 					if scenario != "before-capture" {
-						_, err := r4InsertPair(ctx, s, op, 0, 1, false, types.T_int64)
+						_, err := insertAutoColumnPair(ctx, s, op, 0, 1, false, types.T_int64)
 						require.NoError(t, err)
 					}
 					require.NoError(t, s.Reload(ctx, 0))
 					require.Nil(t, s.getTableCache(0))
-					_, err = r4InsertPair(ctx, s, op, 0, 1, false, types.T_int64)
+					_, err := insertAutoColumnPair(ctx, s, op, 0, 1, false, types.T_int64)
 					require.True(t, moerr.IsMoErrCode(err, moerr.ErrTxnNeedRetryWithDefChanged), "%v", err)
 
 					var replacement incrTableCache
@@ -413,17 +406,16 @@ func TestR5StatementRollbackReloadCreator(t *testing.T) {
 	})
 }
 
-func TestR5StatementRollbackListBoundaries(t *testing.T) {
+func TestStatementRollbackListBoundaries(t *testing.T) {
 	client.RunTxnTests(func(tc client.TxnClient, _ rpc.TxnSender) {
 		for _, scenario := range []string{"rollback-empty", "rollback-prefix", "commit-prefix"} {
 			t.Run(scenario, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(defines.AttachAccountId(t.Context(), catalog.System_Account), 10*time.Second)
+				ctx, cancel := serviceTestContext(t.Context())
 				defer cancel()
 				store := NewMemStore().(*memStore)
 				s := NewIncrService("", store, Config{CountPerAllocate: 4}).(*service)
 				defer s.Close()
-				raw, err := tc.New(ctx, timestamp.Timestamp{})
-				require.NoError(t, err)
+				raw := newServiceTxn(t, ctx, tc)
 				defer raw.Rollback(ctx)
 				op := &statementTestTxn{raw, &statementTestWorkspace{}}
 				key := string(raw.Txn().ID)

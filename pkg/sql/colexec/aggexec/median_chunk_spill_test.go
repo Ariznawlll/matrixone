@@ -30,7 +30,7 @@ func TestMedianFlushAcrossResultChunks(t *testing.T) {
 	for _, n := range []int{8191, 8192, 8193, 16385} {
 		for _, kind := range []string{"numeric", "decimal64", "decimal128"} {
 			t.Run(fmt.Sprintf("%s_%d", kind, n), func(t *testing.T) {
-				mp := mpool.MustNewZero()
+				mp := newAggTestPool(t)
 				t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 				var typ types.Type
 				var input *vector.Vector
@@ -71,9 +71,7 @@ func TestMedianFlushAcrossResultChunks(t *testing.T) {
 				output, err := exec.Flush()
 				require.NoError(t, err)
 				t.Cleanup(func() {
-					for _, v := range output {
-						v.Free(mp)
-					}
+					freeAggVectors(mp, output)
 				})
 				for i := 0; i < n; i++ {
 					v, row := output[i/8192], i%8192
@@ -115,7 +113,7 @@ func TestRuntimeAggSelectionKeepsResultsAndGroupsAligned(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 			ret := initAggResultWithFixedTypeResult[int64](mp, types.T_int64.ToType(), true, 0, false)
 			t.Cleanup(ret.free)
@@ -157,7 +155,7 @@ func TestRuntimeAggSelectionKeepsResultsAndGroupsAligned(t *testing.T) {
 }
 
 func TestRuntimeAggSelectionRejectsInvalidInput(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	ret := initAggResultWithFixedTypeResult[int64](mp, types.T_int64.ToType(), true, 0, false)
 	ret.optInformation.chunkSize = 2
 	require.NoError(t, ret.grows(2))
@@ -239,7 +237,7 @@ func TestMedianSerializationReturnsAllocationErrorAndCanRetry(t *testing.T) {
 }
 
 func TestMedianDistinctReplacementDecodeResetsHash(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 	input := buildFixedVec(t, mp, types.T_int64.ToType(), []int64{1, 2})
 	t.Cleanup(func() { input.Free(mp) })
@@ -265,9 +263,7 @@ func TestMedianDistinctReplacementDecodeResetsHash(t *testing.T) {
 	output, err := target.Flush()
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		for _, v := range output {
-			v.Free(mp)
-		}
+		freeAggVectors(mp, output)
 	})
 	require.Equal(t, 1.5, vector.GetFixedAtNoTypeCheck[float64](output[0], 0))
 }
@@ -334,9 +330,7 @@ func TestAggregateResultFullChunkGrowthFailureCleanup(t *testing.T) {
 			}
 			output := fresh.flushAll()
 			t.Cleanup(func() {
-				for _, chunk := range output {
-					chunk.Free(mp)
-				}
+				freeAggVectors(mp, output)
 			})
 			require.Len(t, output, 3)
 			for i, chunk := range output {

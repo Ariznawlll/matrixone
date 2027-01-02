@@ -68,7 +68,7 @@ func TestFloatSumAvgBulkMatchesBatch(t *testing.T) {
 			}
 			for _, tc := range cases {
 				t.Run(typ.Oid.String()+"/"+name+"/"+tc.name, func(t *testing.T) {
-					mp := mpool.MustNewZero()
+					mp := newAggTestPool(t)
 					t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 					vec := makeFloatBulkTestVector(t, mp, typ, tc.values, tc.nulls, tc.constant, tc.n)
 					batch := makeSumAvgExec(mp, isSum, aggID, false, typ)

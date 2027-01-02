@@ -89,7 +89,7 @@ func fromValueListToVector(
 }
 
 func TestJsonArrayAggBinaryUnsupported(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     32,
 		distinct:  false,
@@ -110,7 +110,7 @@ func TestJsonArrayAggBinaryUnsupported(t *testing.T) {
 }
 
 func TestJsonObjectAggKeyMustBeString(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     33,
 		distinct:  false,
@@ -133,7 +133,7 @@ func TestJsonObjectAggKeyMustBeString(t *testing.T) {
 }
 
 func TestJsonObjectAggPreAllocate(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     34,
 		distinct:  false,
@@ -156,7 +156,7 @@ func TestJsonObjectAggPreAllocate(t *testing.T) {
 }
 
 func TestBuildValueByteJsonCoversTypes(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 
 	cases := []struct {
 		name    string
@@ -271,7 +271,7 @@ func TestJsonAggHelpers(t *testing.T) {
 }
 
 func TestJsonArrayAggPreAllocateAndSize(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     40,
 		distinct:  false,
@@ -288,7 +288,7 @@ func TestJsonArrayAggPreAllocateAndSize(t *testing.T) {
 }
 
 func TestJsonObjectAggBulkFillAndSize(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     41,
 		distinct:  false,
@@ -312,7 +312,7 @@ func TestJsonObjectAggBulkFillAndSize(t *testing.T) {
 }
 
 func TestJsonArrayAggBatchMergeSkip(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 	info := multiAggInfo{
 		aggID:     45,
 		distinct:  false,
@@ -336,7 +336,7 @@ func TestJsonArrayAggBatchMergeSkip(t *testing.T) {
 }
 
 func TestJsonAggDistinctAndMergeErrorPaths(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 
 	arrayInfo := multiAggInfo{
 		aggID:     46,
@@ -392,7 +392,7 @@ func TestJsonAggDistinctAndMergeErrorPaths(t *testing.T) {
 }
 
 func TestJsonAggNonDistinctWrapperPaths(t *testing.T) {
-	mg := mpool.MustNewZero()
+	mg := newAggTestPool(t)
 
 	arrayInfo := multiAggInfo{
 		aggID:     48,
@@ -439,7 +439,7 @@ func TestJsonAggNonDistinctWrapperPaths(t *testing.T) {
 }
 
 func TestJSONObjectAggNullKeyDiagnostics(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	keyType, valueType := types.T_varchar.ToType(), types.T_int64.ToType()
 	exec := newJsonObjectAggExec(mp, multiAggInfo{
 		argTypes: []types.Type{keyType, valueType},

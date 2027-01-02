@@ -108,7 +108,7 @@ func decimal64SerdeFixture(tb testing.TB, mp *mpool.MPool, rows int) *medianColu
 func TestMedianStreamSerdeLegacyWireAndReuse(t *testing.T) {
 	for _, rows := range []int{0, 1, MaxVectorLength + 1} {
 		t.Run(medianSerdeRowsName(rows), func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			defer func() { require.Zero(t, mp.CurrNB()) }()
 			source := decimal64SerdeFixture(t, mp, rows)
 			defer source.Free()
@@ -155,7 +155,7 @@ func medianSerdeRowsName(rows int) string {
 }
 
 func TestMedianStreamSerdeSecondGroupTruncationHasCleanupOwner(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, 3)
 	defer source.Free()
@@ -174,7 +174,7 @@ func TestMedianStreamSerdeSecondGroupTruncationHasCleanupOwner(t *testing.T) {
 }
 
 func TestMedianStreamSerdeNilPool(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, 9)
 	defer source.Free()
@@ -207,7 +207,7 @@ func medianGroupPrefix(t *testing.T, encoded []byte, mp *mpool.MPool) int {
 }
 
 func TestMedianStreamSerdeRejectsCorruptionAndFreesPartialVectors(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, MaxVectorLength+1)
 	defer source.Free()
@@ -240,7 +240,7 @@ func TestMedianStreamSerdeRejectsCorruptionAndFreesPartialVectors(t *testing.T) 
 }
 
 func TestMedianStreamSerdePreservesGroupPadding(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, 3)
 	defer source.Free()
@@ -269,7 +269,7 @@ func TestMedianStreamSerdePreservesGroupPadding(t *testing.T) {
 }
 
 func TestMedianStreamSerdeKeepsLegacyVectorValidation(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, 3)
 	defer source.Free()
@@ -366,7 +366,7 @@ func (w *serdeWriteRequests) Write(data []byte) (int, error) {
 }
 
 func TestMedianStreamSerdeUsesVectorSizedReadsAndWrites(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	source := decimal64SerdeFixture(t, mp, 2*MaxVectorLength+1)
 	defer source.Free()
@@ -396,7 +396,7 @@ func TestMedianStreamSerdeUsesVectorSizedReadsAndWrites(t *testing.T) {
 }
 
 func BenchmarkMedianGroupSerde(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	defer func() { require.Zero(b, mp.CurrNB()) }()
 	// 32 MiB of Decimal64 state, enough to expose full-group heap copies while
 	// keeping the experiment short and independent of a billion-row cluster.

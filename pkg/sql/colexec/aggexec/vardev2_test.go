@@ -182,9 +182,7 @@ func TestVarStdDevBigIntReturnsFloat64(t *testing.T) {
 			require.Equal(t, types.T_float64, vecs[0].GetType().Oid)
 			require.Equal(t, 0.0, vector.MustFixedColNoTypeCheck[float64](vecs[0])[0])
 
-			for _, vec := range vecs {
-				vec.Free(mp)
-			}
+			freeAggVectors(mp, vecs)
 			vec.Free(mp)
 			exec.Free()
 			require.Equal(t, curNB, mp.CurrNB())
@@ -208,7 +206,7 @@ func TestVarSampleSingleNonNullValueReturnsNull(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(t)
 			param := types.T_int32.ToType()
 			exec := makeVarSampleExec(mp, 0, tc.isDistinct, param)
 			require.NoError(t, exec.GroupGrow(1))
@@ -223,16 +221,14 @@ func TestVarSampleSingleNonNullValueReturnsNull(t *testing.T) {
 			require.Len(t, vecs, 1)
 			require.True(t, vecs[0].IsNull(0))
 
-			for _, vec := range vecs {
-				vec.Free(mp)
-			}
+			freeAggVectors(mp, vecs)
 			exec.Free()
 		})
 	}
 }
 
 func TestNumericToFloat64ViaVarExec(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	param := types.T_int32.ToType()
 	exec := makeVarStdDevExec(mp, true, true, 0, false, param)
@@ -245,8 +241,6 @@ func TestNumericToFloat64ViaVarExec(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	for _, vec := range vecs {
-		vec.Free(mp)
-	}
+	freeAggVectors(mp, vecs)
 	exec.Free()
 }

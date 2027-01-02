@@ -17,7 +17,6 @@ package aggexec
 import (
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ import (
 // partial sums are not associative. DECIMAL is the exact, merge-order-stable
 // alternative required before local split can be enabled for that ingestion.
 func TestAvgNumericContractMergeOrder(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	floatInput := vector.NewVec(types.T_float64.ToType())
 	require.NoError(t, vector.AppendFixedList(floatInput, []float64{1e16, -1e16, 1}, nil, mp))
 	defer floatInput.Free(mp)
