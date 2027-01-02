@@ -41,7 +41,7 @@ func TestFixedDistinctBackportChunkAndMerge(t *testing.T) {
 	for _, targetFixed := range []bool{false, true} {
 		for _, sourceFixed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("target=%t/source=%t", targetFixed, sourceFixed), func(t *testing.T) {
-				mp := mpool.MustNewZero()
+				mp := newAggTestPool(t)
 				defer func() { require.Zero(t, mp.CurrNB()) }()
 				dst := backportCount(t, mp, types.T_int64, AggBatchSize+1, targetFixed)
 				defer dst.Free()
@@ -62,16 +62,14 @@ func TestFixedDistinctBackportChunkAndMerge(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, int64(2), vector.MustFixedColNoTypeCheck[int64](results[0])[0])
 				require.Equal(t, int64(1), vector.MustFixedColNoTypeCheck[int64](results[1])[0])
-				for _, v := range results {
-					v.Free(mp)
-				}
+				freeAggVectors(mp, results)
 			})
 		}
 	}
 }
 
 func TestFixedDistinctBackportLegacyWire(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	for _, fixed := range []bool{false, true} {
 		src := backportCount(t, mp, types.T_int64, distinctFixedIndexMinGroups, fixed)
@@ -108,7 +106,7 @@ func TestDistinctBackportSignedZeroAndNaNPayload(t *testing.T) {
 	for _, typ := range []types.T{types.T_float32, types.T_float64} {
 		for _, fixed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/fixed=%t", typ, fixed), func(t *testing.T) {
-				mp := mpool.MustNewZero()
+				mp := newAggTestPool(t)
 				defer func() { require.Zero(t, mp.CurrNB()) }()
 				exec := backportCount(t, mp, typ, 1, fixed)
 				defer exec.Free()
@@ -132,7 +130,7 @@ func TestDistinctBackportSignedZeroAndNaNPayload(t *testing.T) {
 }
 
 func TestDistinctBackportReadsOldSignedZeroKeys(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	exec := backportCount(t, mp, types.T_float64, 0, true)
 	defer exec.Free()
@@ -145,7 +143,7 @@ func TestDistinctBackportReadsOldSignedZeroKeys(t *testing.T) {
 }
 
 func TestFixedDistinctIndexCollisionsAndFailureCleanup(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	index := distinctFixedIndex{groupLimit: 4}
 	defer index.free(mp)
@@ -360,7 +358,7 @@ func TestFixedDistinctBackportPartialMergeFailure(t *testing.T) {
 
 func TestDistinctBackportSelfMergeAndRepack(t *testing.T) {
 	for _, fixed := range []bool{false, true} {
-		mp := mpool.MustNewZero()
+		mp := newAggTestPool(t)
 		exec := backportCount(t, mp, types.T_int64, AggBatchSize+1, fixed)
 		vec := vector.NewVec(types.T_int64.ToType())
 		require.NoError(t, vector.AppendFixedList(vec, []int64{1, 2, 3, 4}, nil, mp))
@@ -383,7 +381,7 @@ func TestDistinctBackportSelfMergeAndRepack(t *testing.T) {
 }
 
 func TestDistinctBackportCompositeZeroAndNull(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	exec := newCountColumnExec(mp, 0, true, []types.Type{types.T_float64.ToType(), types.T_int64.ToType()}).(*countColumnExec)
 	defer exec.Free()
@@ -401,7 +399,7 @@ func TestDistinctBackportCompositeZeroAndNull(t *testing.T) {
 }
 
 func TestDistinctBackportReusesFreedExecutor(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() { require.Zero(t, mp.CurrNB()) }()
 	exec := backportCount(t, mp, types.T_int64, 1, true)
 	defer exec.Free()
@@ -416,9 +414,7 @@ func TestDistinctBackportReusesFreedExecutor(t *testing.T) {
 		result, err := exec.Flush()
 		require.NoError(t, err)
 		require.Equal(t, int64(2), vector.MustFixedColNoTypeCheck[int64](result[0])[0])
-		for _, v := range result {
-			v.Free(mp)
-		}
+		freeAggVectors(mp, result)
 		exec.Free()
 		require.Zero(t, mp.CurrNB())
 	}

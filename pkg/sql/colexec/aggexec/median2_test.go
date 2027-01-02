@@ -26,7 +26,7 @@ import (
 )
 
 func TestMedianExecAcrossSupportedTypes(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	cases := []struct {
 		name   string
@@ -79,7 +79,7 @@ func TestMedianExecAcrossSupportedTypes(t *testing.T) {
 }
 
 func TestMedianDistinctAndErrorPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, 2, true, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -128,10 +128,7 @@ func TestMedianDistinctAndErrorPaths(t *testing.T) {
 }
 
 func TestMedianMultipleGroupsAndNullHandling(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -154,10 +151,7 @@ func TestMedianMultipleGroupsAndNullHandling(t *testing.T) {
 }
 
 func TestMedianDistinctConstAndBatchFill(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, true, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -183,10 +177,7 @@ func TestMedianDistinctConstAndBatchFill(t *testing.T) {
 }
 
 func TestMedianBatchMergeAcrossGroups(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	left, err := makeMedian(mp, AggIdOfMedian, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -215,7 +206,7 @@ func TestMedianBatchMergeAcrossGroups(t *testing.T) {
 }
 
 func TestMedianFloatMidpointsAfterMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	t.Cleanup(func() { require.Zero(t, mp.CurrNB()) })
 	typ := types.T_float64.ToType()
 	const large = 0x1p1023
@@ -246,10 +237,7 @@ func TestMedianFloatMidpointsAfterMerge(t *testing.T) {
 }
 
 func TestMedianDistinctBatchMergeDeduplicates(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	left, err := makeMedian(mp, AggIdOfMedian, true, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -277,10 +265,7 @@ func TestMedianDistinctBatchMergeDeduplicates(t *testing.T) {
 }
 
 func TestMedianIntermediateRoundTripMultipleGroups(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -309,10 +294,7 @@ func TestMedianIntermediateRoundTripMultipleGroups(t *testing.T) {
 }
 
 func TestMedianDecimalDistinctMerge(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal64, 10, 2)
 	left, err := makeMedian(mp, AggIdOfMedian, true, typ)
@@ -345,10 +327,7 @@ func TestMedianNumericValsAvoidsInt64Overflow(t *testing.T) {
 }
 
 func TestMedianIntermediateRoundTripRejectsInvalidGroupCount(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, false, types.T_int64.ToType())
 	require.NoError(t, err)
@@ -384,10 +363,7 @@ func TestMedianIntermediateRoundTripRejectsInvalidGroupCount(t *testing.T) {
 }
 
 func TestMedianDistinctRoundTripRebuildsDistinctState(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	exec, err := makeMedian(mp, AggIdOfMedian, true, types.T_int64.ToType())
 	require.NoError(t, err)

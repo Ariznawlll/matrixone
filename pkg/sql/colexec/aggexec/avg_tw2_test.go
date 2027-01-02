@@ -18,15 +18,13 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAvgTwCacheNumericRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZeroNoFixed()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	input := vector.NewVec(types.T_int32.ToType())
 	require.NoError(t, vector.AppendFixedList(input, []int32{3, 5}, nil, mp))
@@ -57,8 +55,7 @@ func TestAvgTwCacheNumericRoundTrip(t *testing.T) {
 }
 
 func TestAvgTwResultFloatRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZeroNoFixed()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	input := vector.NewVec(types.T_int32.ToType())
 	require.NoError(t, vector.AppendFixedList(input, []int32{2, 4, 6}, nil, mp))
@@ -94,8 +91,7 @@ func TestAvgTwResultFloatRoundTrip(t *testing.T) {
 }
 
 func TestAvgTwDecimalRoundTrip(t *testing.T) {
-	mp := mpool.MustNewZeroNoFixed()
-	defer func() { require.Equal(t, int64(0), mp.CurrNB()) }()
+	mp := newAggTestPool(t)
 
 	typ := types.New(types.T_decimal64, 10, 2)
 	v1, err := types.ParseDecimal64("1.10", 10, 2)
@@ -129,7 +125,7 @@ func TestAvgTwDecimalRoundTrip(t *testing.T) {
 }
 
 func TestAvgTwFactoriesAndErrorPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	for _, typ := range []types.Type{
 		types.T_int8.ToType(),
@@ -181,7 +177,7 @@ func TestAvgTwFactoriesAndErrorPaths(t *testing.T) {
 }
 
 func TestAvgTwCacheAndResultMergeBranches(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	left := newAvgTwCacheNumericExec[int32](mp, 1, types.T_int32.ToType())
 	right := newAvgTwCacheNumericExec[int32](mp, 1, types.T_int32.ToType())
@@ -227,7 +223,7 @@ func TestAvgTwCacheAndResultMergeBranches(t *testing.T) {
 }
 
 func TestAvgTwDecimalAndResultWrapperPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	typ := types.New(types.T_decimal64, 10, 2)
 
 	cacheLeft := newAvgTwCacheDecimalExec[types.Decimal64](mp, 1, typ)
@@ -271,7 +267,7 @@ func TestAvgTwDecimalAndResultWrapperPaths(t *testing.T) {
 }
 
 func TestAvgTwResultFloatWrapperPaths(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	cacheExec := newAvgTwCacheNumericExec[int32](mp, 1, types.T_int32.ToType())
 	require.NoError(t, cacheExec.GroupGrow(1))

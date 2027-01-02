@@ -18,7 +18,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/stretchr/testify/require"
@@ -35,8 +34,7 @@ func BenchmarkSumDecimal64_Generic(b *testing.B) {
 }
 
 func benchmarkSumDecimal64(b *testing.B, useFast bool) {
-	mp, _ := mpool.NewMPool("bench", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(b)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -80,8 +78,7 @@ func benchmarkSumDecimal64(b *testing.B, useFast bool) {
 // ---- Decimal128 SUM tests ----
 
 func TestSumDecimal128Fast_Basic(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -107,11 +104,7 @@ func TestSumDecimal128Fast_Basic(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.Equal(t, 1, len(vecs))
 	require.Equal(t, nGroups, vecs[0].Length())
@@ -139,8 +132,7 @@ func TestSumDecimal128Fast_Basic(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_WithNulls(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -167,11 +159,7 @@ func TestSumDecimal128Fast_WithNulls(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	// Only even indices: 1 + 3 + 5 + 7 + 9 = 25
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
@@ -181,8 +169,7 @@ func TestSumDecimal128Fast_WithNulls(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_Negative(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -206,11 +193,7 @@ func TestSumDecimal128Fast_Negative(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	// 100 + (-100) + 200 = 200
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
@@ -221,8 +204,7 @@ func TestSumDecimal128Fast_Negative(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_Overflow(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	// decimal(38,3): precision > 28, so overflow checking is enabled.
 	param := types.New(types.T_decimal128, 38, 3)
@@ -257,8 +239,7 @@ func BenchmarkSumDecimal128_Generic(b *testing.B) {
 }
 
 func benchmarkSumDecimal128(b *testing.B, useFast bool) {
-	mp, _ := mpool.NewMPool("bench", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(b)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -300,8 +281,7 @@ func benchmarkSumDecimal128(b *testing.B, useFast bool) {
 // ---- Decimal64 SUM unit tests ----
 
 func TestSumDecimal64Fast_Basic(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -326,11 +306,7 @@ func TestSumDecimal64Fast_Basic(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.Equal(t, 1, len(vecs))
 	require.Equal(t, nGroups, vecs[0].Length())
@@ -354,8 +330,7 @@ func TestSumDecimal64Fast_Basic(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_Fill(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -375,11 +350,7 @@ func TestSumDecimal64Fast_Fill(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	// 100 + 200 + 300 = 600
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
@@ -389,8 +360,7 @@ func TestSumDecimal64Fast_Fill(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_SetExtraInformation(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 	exec := newSumDecimal64FastExec(mp, true, AggIdOfSum, false, param)
@@ -399,8 +369,7 @@ func TestSumDecimal64Fast_SetExtraInformation(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_Merge(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -429,11 +398,7 @@ func TestSumDecimal64Fast_Merge(t *testing.T) {
 
 	vecs, err := exec1.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	// 100 + 200 + 300 + 400 = 1000
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
@@ -444,8 +409,7 @@ func TestSumDecimal64Fast_Merge(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_BatchMerge(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -474,11 +438,7 @@ func TestSumDecimal64Fast_BatchMerge(t *testing.T) {
 
 	vecs, err := exec1.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	g1 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 1)
@@ -490,8 +450,7 @@ func TestSumDecimal64Fast_BatchMerge(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_BatchMergeAcrossChunks(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 	values := []types.Decimal64{10, 20, 30, 40}
@@ -521,11 +480,7 @@ func TestSumDecimal64Fast_BatchMergeAcrossChunks(t *testing.T) {
 
 	vecs, err := dst.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, result := range vecs {
-			result.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.Equal(t, uint64(10), vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0).B0_63)
 	require.Equal(t, uint64(30), vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[1], 0).B0_63)
@@ -536,8 +491,7 @@ func TestSumDecimal64Fast_BatchMergeAcrossChunks(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_AVG(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 
@@ -554,11 +508,7 @@ func TestSumDecimal64Fast_AVG(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	// AVG(1.00, 2.00, 3.00) = 2.00 → 200 at scale 2
 	// But AVG return type has scale = argScale + 4 = 6, so 2.000000 = 2000000
@@ -573,8 +523,7 @@ func TestSumDecimal64Fast_AVG(t *testing.T) {
 // ---- Decimal128 SUM/AVG additional tests ----
 
 func TestSumDecimal128Fast_Fill(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -593,11 +542,7 @@ func TestSumDecimal128Fast_Fill(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	require.Equal(t, uint64(600), g0.B0_63)
@@ -606,8 +551,7 @@ func TestSumDecimal128Fast_Fill(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_SetExtraInformation(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 	exec := newSumDecimal128FastExec(mp, true, AggIdOfSum, false, param)
@@ -616,8 +560,7 @@ func TestSumDecimal128Fast_SetExtraInformation(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_Merge(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -643,11 +586,7 @@ func TestSumDecimal128Fast_Merge(t *testing.T) {
 
 	vecs, err := exec1.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	require.Equal(t, uint64(1000), g0.B0_63)
@@ -657,8 +596,7 @@ func TestSumDecimal128Fast_Merge(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_BatchMerge(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -684,11 +622,7 @@ func TestSumDecimal128Fast_BatchMerge(t *testing.T) {
 
 	vecs, err := exec1.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	g1 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 1)
@@ -700,8 +634,7 @@ func TestSumDecimal128Fast_BatchMerge(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_AVG(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 
@@ -717,11 +650,7 @@ func TestSumDecimal128Fast_AVG(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.False(t, vecs[0].IsNull(0))
 
@@ -729,8 +658,7 @@ func TestSumDecimal128Fast_AVG(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_OverflowCheck_BatchFill(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	// precision > 28 triggers overflow checking path
 	param := types.New(types.T_decimal128, 38, 3)
@@ -747,11 +675,7 @@ func TestSumDecimal128Fast_OverflowCheck_BatchFill(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	require.Equal(t, uint64(80235), g0.B0_63)
@@ -760,8 +684,7 @@ func TestSumDecimal128Fast_OverflowCheck_BatchFill(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_BatchMerge_WithOverflowCheck(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	// precision > 28 triggers overflow checking
 	param := types.New(types.T_decimal128, 38, 3)
@@ -786,11 +709,7 @@ func TestSumDecimal128Fast_BatchMerge_WithOverflowCheck(t *testing.T) {
 
 	vecs, err := exec1.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	g0 := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	require.Equal(t, uint64(300), g0.B0_63)
@@ -800,8 +719,7 @@ func TestSumDecimal128Fast_BatchMerge_WithOverflowCheck(t *testing.T) {
 }
 
 func TestSumDecimal64Fast_BulkFillConstNull(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 	vec := vector.NewConstNull(param, 5, mp)
@@ -813,19 +731,14 @@ func TestSumDecimal64Fast_BulkFillConstNull(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.True(t, vecs[0].IsNull(0))
 	exec.Free()
 }
 
 func TestSumDecimal64Fast_BulkFillAvgCountsOnlyNonNullRows(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal64, 15, 2)
 	vec := vector.NewVec(param)
@@ -840,11 +753,7 @@ func TestSumDecimal64Fast_BulkFillAvgCountsOnlyNonNullRows(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.False(t, vecs[0].IsNull(0))
 	got := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
@@ -853,8 +762,7 @@ func TestSumDecimal64Fast_BulkFillAvgCountsOnlyNonNullRows(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_BulkFillMerge(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 	leftVec := vector.NewVec(param)
@@ -876,11 +784,7 @@ func TestSumDecimal128Fast_BulkFillMerge(t *testing.T) {
 
 	vecs, err := left.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	got := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)
 	require.Equal(t, uint64(1000), got.B0_63)
@@ -890,8 +794,7 @@ func TestSumDecimal128Fast_BulkFillMerge(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_BulkFillOverflowCheck(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 3)
 	vec := vector.NewVec(param)
@@ -911,7 +814,7 @@ func TestSumDecimal128Fast_BulkFillOverflowCheck(t *testing.T) {
 }
 
 func TestSumDecimal128Fast_BulkFillPreservesBatchFillOverflowSemantics(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	param := types.New(types.T_decimal128, 38, 0)
 	one := types.Decimal128FromInt64(1)
 	two := types.Decimal128FromInt64(2)
@@ -956,8 +859,7 @@ func TestSumDecimal128Fast_BulkFillPreservesBatchFillOverflowSemantics(t *testin
 }
 
 func TestSumDecimal128Fast_BulkFillAvgCountsOnlyNonNullRows(t *testing.T) {
-	mp, _ := mpool.NewMPool("test", 0, mpool.NoFixed)
-	defer mp.Free(nil)
+	mp := newAggTestPool(t)
 
 	param := types.New(types.T_decimal128, 38, 2)
 	vec := vector.NewVec(param)
@@ -972,11 +874,7 @@ func TestSumDecimal128Fast_BulkFillAvgCountsOnlyNonNullRows(t *testing.T) {
 
 	vecs, err := exec.Flush()
 	require.NoError(t, err)
-	defer func() {
-		for _, v := range vecs {
-			v.Free(mp)
-		}
-	}()
+	defer freeAggVectors(mp, vecs)
 
 	require.False(t, vecs[0].IsNull(0))
 	got := vector.GetFixedAtNoTypeCheck[types.Decimal128](vecs[0], 0)

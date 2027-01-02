@@ -184,7 +184,7 @@ func BenchmarkMergeSplitResult(b *testing.B) {
 	}
 
 	b.Run("fixed/1_chunk", func(b *testing.B) {
-		mp := mpool.MustNewZero()
+		mp := newAggTestPool(b)
 		result := makeOffHeapFixedVector(b, mp, types.T_int64.ToType(), values, nil)
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -202,7 +202,7 @@ func BenchmarkMergeSplitResult(b *testing.B) {
 
 	for _, chunks := range []int{2, 4} {
 		b.Run(fmt.Sprintf("fixed/%d_chunks", chunks), func(b *testing.B) {
-			mp := mpool.MustNewZero()
+			mp := newAggTestPool(b)
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				b.StopTimer()
@@ -224,7 +224,7 @@ func BenchmarkMergeSplitResult(b *testing.B) {
 
 	b.Run("varlen/2_chunks", func(b *testing.B) {
 		const chunkRows = 1024
-		mp := mpool.MustNewZero()
+		mp := newAggTestPool(b)
 		values := make([]string, chunkRows)
 		for i := range values {
 			values[i] = fmt.Sprintf("row-%04d-with-non-inline-payload", i)

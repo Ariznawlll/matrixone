@@ -24,11 +24,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMakeAggSpecialAgg(t *testing.T) {
+func newAggTestPool(t testing.TB) *mpool.MPool {
+	t.Helper()
 	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	t.Cleanup(func() { mpool.DeleteMPool(mp) })
+	checkAggPoolBalance(t, mp)
+	return mp
+}
+
+// Subtests can share a pool with input vectors owned by their parent.
+func checkAggPoolBalance(t testing.TB, mp *mpool.MPool) {
+	t.Helper()
+	native, heap := mp.CurrNB(), mp.OnHeapCurrNB()
+	t.Cleanup(func() {
+		if n, h := mp.CurrNB()-native, mp.OnHeapCurrNB()-heap; n != 0 || h != 0 {
+			t.Errorf("aggregate pool imbalance: native %+d bytes, tracked heap %+d bytes", n, h)
+		}
+	})
+}
+
+func newAggInputs(t *testing.T, mp *mpool.MPool, n int) []*vector.Vector {
+	vecs := make([]*vector.Vector, n)
+	t.Cleanup(func() { freeAggVectors(mp, vecs) })
+	return vecs
+}
+
+func TestMakeAggSpecialAgg(t *testing.T) {
+	mp := newAggTestPool(t)
 
 	param := types.T_int64.ToType()
 
@@ -44,7 +66,7 @@ func TestMakeAggSpecialAgg(t *testing.T) {
 // TestVectorsUnmarshalFromReader exercises Vectors.UnmarshalFromReader via a
 // median exec roundtrip.
 func TestVectorsUnmarshalFromReader(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 
 	param := types.T_float64.ToType()
 	exec, err := makeMedian(mp, 0, false, param)
@@ -72,10 +94,8 @@ func TestVectorsUnmarshalFromReader(t *testing.T) {
 }
 
 func TestAggExecUnmarshalReplacesExistingState(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
+
 	newExec := func() *countColumnExec {
 		return newCountColumnExec(
 			mp,
@@ -118,17 +138,12 @@ func TestAggExecUnmarshalReplacesExistingState(t *testing.T) {
 		results, err := target.Flush()
 		require.NoError(t, err)
 		require.Len(t, results, 2)
-		for _, result := range results {
-			result.Free(mp)
-		}
+		freeAggVectors(mp, results)
 	})
 }
 
 func TestIntermediateResultCompactsAndReusesSingleChunk(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	info := aggInfo{stateTypes: []types.Type{types.T_int64.ToType()}}
 	source := &aggExec{mp: mp, aggInfo: info, chunkSize: AggBatchSize}
@@ -162,7 +177,7 @@ func TestIntermediateResultCompactsAndReusesSingleChunk(t *testing.T) {
 }
 
 func TestAggStateReadRejectsNegativeCountBeforeReuse(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	info := aggInfo{stateTypes: []types.Type{types.T_int64.ToType()}}
 	state := aggState{}
 	require.NoError(t, state.init(mp, 0, AggBatchSize, &info, false))
@@ -177,7 +192,7 @@ func TestAggStateReadRejectsNegativeCountBeforeReuse(t *testing.T) {
 }
 
 func BenchmarkIntermediateResultUnmarshal(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	info := aggInfo{stateTypes: []types.Type{types.T_int64.ToType()}}
 	source := &aggExec{mp: mp, aggInfo: info, chunkSize: AggBatchSize}
 	require.NoError(b, source.GroupGrow(256))
@@ -228,10 +243,7 @@ func BenchmarkIntermediateResultUnmarshal(b *testing.B) {
 }
 
 func TestAggStateInitSaveArgCleanup(t *testing.T) {
-	mp := mpool.MustNewZero()
-	defer func() {
-		require.Equal(t, int64(0), mp.CurrNB())
-	}()
+	mp := newAggTestPool(t)
 
 	t.Run("normal_init_and_free", func(t *testing.T) {
 		ag := &aggState{}
@@ -279,4 +291,12 @@ func TestAggStateInitSaveArgCleanup(t *testing.T) {
 		require.NotNil(t, ag.vecs)
 		ag.free(mp)
 	})
+}
+
+func freeAggVectors(mp *mpool.MPool, vecs []*vector.Vector) {
+	for _, vec := range vecs {
+		if vec != nil {
+			vec.Free(mp)
+		}
+	}
 }

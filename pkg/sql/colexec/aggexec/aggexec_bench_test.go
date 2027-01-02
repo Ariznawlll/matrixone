@@ -19,14 +19,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/matrixorigin/matrixone/pkg/testutil"
 )
 
 func BenchmarkAggExecPaths(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			b.Fatalf("memory leak detected: %d bytes", mp.CurrNB())
@@ -340,7 +339,7 @@ func BenchmarkAggExecPaths(b *testing.B) {
 }
 
 func BenchmarkSumDecimal64FastCardinality(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			b.Fatalf("memory leak detected: %d bytes", mp.CurrNB())
@@ -402,7 +401,7 @@ func BenchmarkSumDecimal64FastCardinality(b *testing.B) {
 }
 
 func BenchmarkSumDecimal64FastBatchMerge(b *testing.B) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(b)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			b.Fatalf("memory leak detected: %d bytes", mp.CurrNB())
@@ -454,7 +453,7 @@ func BenchmarkSumDecimal64FastBatchMerge(b *testing.B) {
 // TestLocalAccumulatorOverflow exercises the direct-scatter fallback path
 // that triggers when a single BatchFill has more than 255 distinct groups.
 func TestLocalAccumulatorOverflow(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			t.Fatalf("memory leak: %d bytes", mp.CurrNB())
@@ -590,7 +589,7 @@ func TestLocalAccumulatorOverflow(t *testing.T) {
 
 // TestConstVectorAccumulator exercises the IsConst branch in the local accumulator.
 func TestConstVectorAccumulator(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			t.Fatalf("memory leak: %d bytes", mp.CurrNB())
@@ -705,7 +704,7 @@ func TestConstVectorAccumulator(t *testing.T) {
 // TestDecimal256Overflow verifies that the checked path (localAddSafe=false)
 // correctly catches overflow during local accumulation for Decimal256→Decimal256.
 func TestDecimal256Overflow(t *testing.T) {
-	mp := mpool.MustNewZero()
+	mp := newAggTestPool(t)
 	defer func() {
 		if mp.CurrNB() != 0 {
 			t.Fatalf("memory leak: %d bytes", mp.CurrNB())
@@ -742,9 +741,7 @@ func TestDecimal256Overflow(t *testing.T) {
 		if flushErr != nil {
 			t.Fatal(flushErr)
 		}
-		for _, v := range results {
-			v.Free(mp)
-		}
+		freeAggVectors(mp, results)
 	} else {
 		// Expected: overflow error from decimalStateAdd in the local buffer.
 		if !strings.Contains(err.Error(), "Overflow") && !strings.Contains(err.Error(), "overflow") {

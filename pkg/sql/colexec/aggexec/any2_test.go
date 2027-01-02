@@ -24,7 +24,7 @@ import (
 )
 
 func TestAnyValueBatchFillReturnsSetRawBytesAtError(t *testing.T) {
-	inputMp := mpool.MustNewZero()
+	inputMp := newAggTestPool(t)
 	input := vector.NewVec(types.T_varchar.ToType())
 	require.NoError(t, vector.AppendBytes(input, make([]byte, 4096), false, inputMp))
 	defer input.Free(inputMp)
@@ -37,12 +37,12 @@ func TestAnyValueBatchFillReturnsSetRawBytesAtError(t *testing.T) {
 }
 
 func TestAnyValueBatchMergeReturnsSetRawBytesAtError(t *testing.T) {
-	inputMp := mpool.MustNewZero()
+	inputMp := newAggTestPool(t)
 	input := vector.NewVec(types.T_varchar.ToType())
 	require.NoError(t, vector.AppendBytes(input, make([]byte, 4096), false, inputMp))
 	defer input.Free(inputMp)
 
-	sourceMp := mpool.MustNewZero()
+	sourceMp := newAggTestPool(t)
 	source := makeAnyValueExec(sourceMp, 1, types.T_varchar.ToType()).(*anyExec)
 	require.NoError(t, source.GroupGrow(1))
 	require.NoError(t, source.BatchFill(0, []uint64{1}, []*vector.Vector{input}))
