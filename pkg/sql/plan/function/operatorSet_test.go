@@ -68,205 +68,45 @@ func Test_Operator_Unary_Plus(t *testing.T) {
 		inputColumn(types.T_int64, []int64{5, -5, 0}, 2))
 }
 
-func Test_Operator_Is(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-				constColumn(types.T_bool, []bool{true}),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, false, false}),
-		}
-		tc.check(t, proc, operatorOpIs)
+func TestIsPredicates(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	in := inputColumn(types.T_bool, []bool{true, false, false}, 2)
+	for _, tc := range []struct {
+		name           string
+		fn             fEvalFn
+		target, negate bool
+		want           []bool
+	}{
+		{"true", operatorIsTrue, true, false, []bool{true, false, false}},
+		{"false", operatorIsFalse, false, false, []bool{false, true, false}},
+		{"not true", operatorIsNotTrue, true, true, []bool{false, true, true}},
+		{"not false", operatorIsNotFalse, false, true, []bool{true, false, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := wantColumn(types.T_bool, tc.want)
+			requireFunction(t, proc, tc.fn, want, in)
+			fn := operatorOpIs
+			if tc.negate {
+				fn = operatorOpIsNot
+			}
+			requireFunction(t, proc, fn, want, in, constValue(types.T_bool, tc.target))
+		})
 	}
-
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-				constColumn(types.T_bool, []bool{false}),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, true, false}),
-		}
-		tc.check(t, proc, operatorOpIs)
-	}
-}
-
-func Test_Operator_Is_Not(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, true, false, false, true}),
-				constColumn(types.T_bool, []bool{true}),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, true, false, true, true, false}),
-		}
-		tc.check(t, proc, operatorOpIsNot)
-	}
-
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, true, false, false, true}),
-				constColumn(types.T_bool, []bool{false}),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, false, true, false, false, true}),
-		}
-		tc.check(t, proc, operatorOpIsNot)
-	}
-
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{false}, 0),
-				constColumn(types.T_bool, []bool{false}),
-			},
-			expect: wantColumn(types.T_bool, []bool{true}),
-		}
-		tc.check(t, proc, operatorOpIsNot)
+	requireFunction(t, proc, operatorOpIsNull, wantColumn(types.T_bool, []bool{false, false, true}), in)
+	requireFunction(t, proc, operatorOpIsNotNull, wantColumn(types.T_bool, []bool{true, true, false}), in)
+	for _, fn := range []fEvalFn{operatorOpIs, operatorOpIsNot} {
+		requireFunctionError(t, proc, fn, types.T_bool, in, in)
+		requireFunctionError(t, proc, fn, types.T_bool, in, constColumn(types.T_bool, []bool{false}, 0))
 	}
 }
 
-func Test_Operator_Is_True(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, false, false}),
-		}
-		tc.check(t, proc, operatorIsTrue)
-	}
-}
-
-func Test_Operator_Is_Not_True(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, true, true}),
-		}
-		tc.check(t, proc, operatorIsNotTrue)
-	}
-}
-
-func Test_Operator_Is_False(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, true, false}),
-		}
-		tc.check(t, proc, operatorIsFalse)
-	}
-}
-
-func Test_Operator_Is_Not_False(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, false, true}),
-		}
-		tc.check(t, proc, operatorIsNotFalse)
-	}
-}
-
-func Test_Operator_Is_Null(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, false, true}),
-		}
-		tc.check(t, proc, operatorOpIsNull)
-	}
-}
-
-func Test_Operator_Is_Not_Null(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				inputColumn(types.T_bool, []bool{true, false, false}, 2),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, true, false}),
-		}
-		tc.check(t, proc, operatorOpIsNotNull)
-	}
-}
-
-func Test_Operator_And(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				// 3 true + 3 false + 3 null
-				inputColumn(types.T_bool, []bool{true, true, true, false, false, false, false, false, false}, 6, 7, 8),
-
-				// 3 loop of `true, false, null`
-				inputColumn(types.T_bool, []bool{true, false, false, true, false, false, true, false, false}, 2, 5, 8),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, false, false, false, false, false, false, false, false}, 2, 6, 8),
-		}
-		tc.check(t, proc, opMultiAnd)
-	}
-}
-
-func Test_Operator_Or(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				// 3 true + 3 false + 3 null
-				inputColumn(types.T_bool, []bool{true, true, true, false, false, false, false, false, false}, 6, 7, 8),
-
-				// 3 loop of `true, false, null`
-				inputColumn(types.T_bool, []bool{true, false, false, true, false, false, true, false, false}, 2, 5, 8),
-			},
-			expect: wantColumn(types.T_bool, []bool{true, true, true, true, false, false, true, false, false}, 5, 7, 8),
-		}
-		tc.check(t, proc, opMultiOr)
-	}
-}
-
-func Test_Operator_Xor(t *testing.T) {
-	proc := testutil.NewProcess(t)
-	defer proc.Free()
-	{
-		tc := functionCase{
-			inputs: []FunctionTestInput{
-				// 3 true + 3 false + 3 null
-				inputColumn(types.T_bool, []bool{true, true, true, false, false, false, false, false, false}, 6, 7, 8),
-
-				// 3 loop of `true, false, null`
-				inputColumn(types.T_bool, []bool{true, false, false, true, false, false, true, false, false}, 2, 5, 8),
-			},
-			expect: wantColumn(types.T_bool, []bool{false, true, false, true, false, false, false, false, false}, 2, 5, 6, 7, 8),
-		}
-		tc.check(t, proc, xorFn)
-	}
+func TestLogicalTruthTables(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	a := inputColumn(types.T_bool, []bool{true, true, true, false, false, false, false, false, false}, 6, 7, 8)
+	b := inputColumn(types.T_bool, []bool{true, false, false, true, false, false, true, false, false}, 2, 5, 8)
+	requireFunction(t, proc, opMultiAnd, wantColumn(types.T_bool, []bool{true, false, false, false, false, false, false, false, false}, 2, 6, 8), a, b)
+	requireFunction(t, proc, opMultiOr, wantColumn(types.T_bool, []bool{true, true, true, true, false, false, true, false, false}, 5, 7, 8), a, b)
+	requireFunction(t, proc, xorFn, wantColumn(types.T_bool, []bool{false, true, false, true, false, false, false, false, false}, 2, 5, 6, 7, 8), a, b)
 }
 
 // Test for issue #19998: IF with mixed string and numeric types
@@ -1413,7 +1253,7 @@ func Test_CaseWhen_WithNullAndStringComparison(t *testing.T) {
 		expect: wantColumn(types.T_varchar, []string{"false"}),
 	}
 
-	tc.check(t, proc, strCaseFn)
+	tc.check(t, proc, caseFn)
 }
 
 func TestCoalesceMixedBigintDomains(t *testing.T) {
@@ -1474,4 +1314,55 @@ func TestSQLUDFGuardLiteralSemantics(t *testing.T) {
 		require.Equal(t, "1", got.GetStringAt(0))
 		require.True(t, got.IsNull(1))
 	}
+}
+func TestMaskedBranches(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	s := &FunctionSelectList{AnyNull: true, SelectList: []bool{true, false, true, true}}
+	cond := inputColumn(types.T_bool, []bool{true, true, false, true}, 3)
+	mask := func(fn fEvalFn, want FunctionTestResult, in ...FunctionTestInput) {
+		t.Helper()
+		fc := NewFunctionTestCase(proc, in, want, fn).WithSelectList(s)
+		ok, msg := fc.RunAndFree()
+		require.True(t, ok, msg)
+	}
+	mask(caseFn, wantColumn(types.T_int64, []int64{1, 0, 3, 3}, 1), cond, int64Col(1, 2, 3, 4), constValue(types.T_int64, int64(3)))
+	mask(caseFn, wantColumn(types.T_int64, []int64{1, 0, 0, 0}, 1, 2, 3), cond, int64Col(1, 2, 3, 4))
+	mask(caseFn, wantColumn(types.T_varchar, []string{"", "", "winner", "fallback"}, 0, 1), cond, inputColumn(types.T_varchar, []string{"ignored", "hidden", "x", "y"}, 0), inputColumn(types.T_bool, []bool{true, false, true, false}), constValue(types.T_varchar, "winner"), constValue(types.T_varchar, "fallback"))
+	mask(operatorIsTrue, wantColumn(types.T_bool, []bool{true, false, false, false}, 1), cond)
+	mask(operatorOpIsNull, wantColumn(types.T_bool, []bool{false, false, false, true}, 1), cond)
+	for _, fn := range []fEvalFn{caseFn, iffFn} {
+		fc := NewFunctionTestCase(proc, []FunctionTestInput{cond, varcharCol("first", "second", "third", "fourth"), constValue(types.T_varchar, "other")}, wantColumn(types.T_varchar, make([]string, 4), 0, 1, 2, 3), fn).WithSelectList(&FunctionSelectList{AllNull: true})
+		ok, msg := fc.RunAndFree()
+		require.True(t, ok, msg)
+	}
+}
+
+func TestCaseReusesResultAcrossArities(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	fc := NewFunctionTestCase(proc, []FunctionTestInput{inputColumn(types.T_bool, []bool{false, true}), int64Col(1, 2), constValue(types.T_bool, true), int64Col(3, 4)}, wantColumn(types.T_int64, []int64{3, 2}), caseFn)
+	defer fc.Free()
+	require.NoError(t, fc.result.PreExtendAndReset(2))
+	require.NoError(t, caseFn(fc.parameters[:2], fc.result, proc, 2, nil))
+	require.True(t, fc.result.GetResultVector().IsNull(0))
+	ok, msg := fc.Run()
+	require.True(t, ok, msg)
+}
+
+func TestMaskedMathPredicates(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	in := inputColumn(types.T_float64, []float64{0, 1000, 0}, 2)
+	for _, tc := range []struct {
+		name string
+		fn   fEvalFn
+		want float64
+	}{
+		{"sin", builtInSin, 0}, {"sinh", builtInSinh, 0}, {"cos", builtInCos, 1}, {"tan", builtInTan, 0}, {"atan", builtInATan, 0}, {"exp", builtInExp, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := NewFunctionTestCase(proc, []FunctionTestInput{in}, wantColumn(types.T_float64, []float64{tc.want, 0, 0}, 1, 2), tc.fn).WithSelectList(&FunctionSelectList{AnyNull: true, SelectList: []bool{true, false, true}})
+			ok, msg := fc.RunAndFree()
+			require.True(t, ok, msg)
+		})
+	}
+	requireFunctionError(t, proc, builtInExp, types.T_float64, in)
 }

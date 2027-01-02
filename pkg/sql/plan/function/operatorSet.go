@@ -358,179 +358,7 @@ func sqlUDFGuard(parameters []*vector.Vector, result vector.FunctionResultWrappe
 }
 
 func caseFn(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	t := result.GetResultVector().GetType()
-	switch t.Oid {
-	case types.T_bit:
-		return generalCaseFn[uint64](parameters, result, proc, length, selectList)
-	case types.T_int8:
-		return generalCaseFn[int8](parameters, result, proc, length, selectList)
-	case types.T_int16:
-		return generalCaseFn[int16](parameters, result, proc, length, selectList)
-	case types.T_int32:
-		return generalCaseFn[int32](parameters, result, proc, length, selectList)
-	case types.T_int64:
-		return generalCaseFn[int64](parameters, result, proc, length, selectList)
-	case types.T_uint8:
-		return generalCaseFn[uint8](parameters, result, proc, length, selectList)
-	case types.T_uint16:
-		return generalCaseFn[uint16](parameters, result, proc, length, selectList)
-	case types.T_uint32:
-		return generalCaseFn[uint32](parameters, result, proc, length, selectList)
-	case types.T_uint64:
-		return generalCaseFn[uint64](parameters, result, proc, length, selectList)
-	case types.T_float32:
-		return generalCaseFn[float32](parameters, result, proc, length, selectList)
-	case types.T_float64:
-		return generalCaseFn[float64](parameters, result, proc, length, selectList)
-	case types.T_date:
-		return generalCaseFn[types.Date](parameters, result, proc, length, selectList)
-	case types.T_time:
-		return generalCaseFn[types.Time](parameters, result, proc, length, selectList)
-	case types.T_datetime:
-		return generalCaseFn[types.Datetime](parameters, result, proc, length, selectList)
-	case types.T_timestamp:
-		return generalCaseFn[types.Timestamp](parameters, result, proc, length, selectList)
-	case types.T_uuid:
-		return generalCaseFn[types.Uuid](parameters, result, proc, length, selectList)
-	case types.T_bool:
-		return generalCaseFn[bool](parameters, result, proc, length, selectList)
-	case types.T_decimal64:
-		return generalCaseFn[types.Decimal64](parameters, result, proc, length, selectList)
-	case types.T_decimal128:
-		return generalCaseFn[types.Decimal128](parameters, result, proc, length, selectList)
-	case types.T_decimal256:
-		return generalCaseFn[types.Decimal256](parameters, result, proc, length, selectList)
-	case types.T_enum:
-		return generalCaseFn[types.Enum](parameters, result, proc, length, selectList)
-	case types.T_char:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	case types.T_varchar:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	case types.T_binary, types.T_varbinary:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	case types.T_blob:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	case types.T_text, types.T_datalink:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	case types.T_json:
-		return strCaseFn(parameters, result, proc, length, selectList)
-	}
-	panic("unreached code")
-}
-
-func generalCaseFn[T constraints.Integer | constraints.Float | bool | types.Date | types.Datetime |
-	types.Decimal64 | types.Decimal128 | types.Decimal256 | types.Timestamp | types.Uuid](vecs []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	// case Xn then Yn else Z
-	xs := make([]vector.FunctionParameterWrapper[bool], 0, len(vecs)/2)
-	ys := make([]vector.FunctionParameterWrapper[T], 0, len(vecs)/2)
-
-	l := len(vecs)
-	for i := 0; i < l-1; i += 2 {
-		xs = append(xs, vector.GenerateFunctionFixedTypeParameter[bool](vecs[i]))
-	}
-	for j := 1; j < l; j += 2 {
-		ys = append(ys, vector.GenerateFunctionFixedTypeParameter[T](vecs[j]))
-	}
-
-	rs := vector.MustFunctionResult[T](result)
-
-	if len(vecs)%2 == 1 {
-		z := vector.GenerateFunctionFixedTypeParameter[T](vecs[len(vecs)-1])
-		for i := uint64(0); i < uint64(length); i++ {
-			matchElse := true
-			for j := range xs {
-				if v, null := xs[j].GetValue(i); !null && v {
-					if err := rs.Append(ys[j].GetValue(i)); err != nil {
-						return err
-					}
-					matchElse = false
-					break
-				}
-			}
-			if matchElse {
-				if err := rs.Append(z.GetValue(i)); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		var dv T // default value
-
-		for i := uint64(0); i < uint64(length); i++ {
-			matchElse := true
-			for j := range xs {
-				if v, null := xs[j].GetValue(i); !null && v {
-					if err := rs.Append(ys[j].GetValue(i)); err != nil {
-						return err
-					}
-					matchElse = false
-					break
-				}
-			}
-			if matchElse {
-				if err := rs.Append(dv, true); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func strCaseFn(vecs []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	// case Xn then Yn else Z
-	xs := make([]vector.FunctionParameterWrapper[bool], 0, len(vecs)/2)
-	ys := make([]vector.FunctionParameterWrapper[types.Varlena], 0, len(vecs)/2)
-
-	l := len(vecs)
-	for i := 0; i < l-1; i += 2 {
-		xs = append(xs, vector.GenerateFunctionFixedTypeParameter[bool](vecs[i]))
-	}
-	for j := 1; j < l; j += 2 {
-		ys = append(ys, vector.GenerateFunctionStrParameter(vecs[j]))
-	}
-
-	rs := vector.MustFunctionResult[types.Varlena](result)
-
-	if len(vecs)%2 == 1 {
-		z := vector.GenerateFunctionStrParameter(vecs[len(vecs)-1])
-		for i := uint64(0); i < uint64(length); i++ {
-			matchElse := true
-			for j := range xs {
-				if v, null := xs[j].GetValue(i); !null && v {
-					if err := rs.AppendBytes(ys[j].GetStrValue(i)); err != nil {
-						return err
-					}
-					matchElse = false
-					break
-				}
-			}
-			if matchElse {
-				if err := rs.AppendBytes(z.GetStrValue(i)); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		for i := uint64(0); i < uint64(length); i++ {
-			matchElse := true
-			for j := range xs {
-				if v, null := xs[j].GetValue(i); !null && v {
-					if err := rs.AppendBytes(ys[j].GetStrValue(i)); err != nil {
-						return err
-					}
-					matchElse = false
-					break
-				}
-			}
-			if matchElse {
-				if err := rs.AppendBytes(nil, true); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return evalConditional(parameters, result, length, selectList, false, SQLCompatibilityMySQL)
 }
 
 var (
@@ -726,201 +554,225 @@ func IffConditionTruthyAt(vec *vector.Vector, row uint64, mode SQLCompatibilityM
 }
 
 func iffFn(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return evalConditional(parameters, result, length, selectList, true, CompatibilityModeFromProcess(proc))
+}
+
+type conditionalBranches struct {
+	args      []*vector.Vector
+	selection *FunctionSelectList
+	isIF      bool
+	mode      SQLCompatibilityMode
+}
+
+type whenBranch[T types.FixedSizeT] struct {
+	when vector.FunctionParameterWrapper[bool]
+	then vector.FunctionParameterWrapper[T]
+}
+
+// Prepare typed accessors once. Values may need widening (DECIMAL64 to
+// DECIMAL128), including constants, even when only one branch matches.
+func prepareBranches[T types.FixedSizeT](b conditionalBranches, result vector.FunctionResultWrapper, get func(vector.FunctionResultWrapper, int, *vector.Vector) vector.FunctionParameterWrapper[T], storage []whenBranch[T]) ([]whenBranch[T], vector.FunctionParameterWrapper[T]) {
+	result.UseOptFunctionParamFrame(len(b.args))
+	for i := 0; i+1 < len(b.args); i += 2 {
+		branch := whenBranch[T]{then: get(result, i+1, b.args[i+1])}
+		if !b.isIF || b.args[i].GetType().Oid == types.T_bool {
+			branch.when = vector.OptGetParamFromWrapper[bool](result, i, b.args[i])
+		}
+		storage = append(storage, branch)
+	}
+	if len(b.args)%2 == 0 {
+		return storage, nil
+	}
+	last := len(b.args) - 1
+	return storage, get(result, last, b.args[last])
+}
+
+// A NULL condition falls through. A matching NULL result ends the search.
+func selectBranch[T types.FixedSizeT](b conditionalBranches, arms []whenBranch[T], fallback vector.FunctionParameterWrapper[T], row uint64) (vector.FunctionParameterWrapper[T], error) {
+	if !b.selection.ShouldEvalAllRow() && b.selection.Contains(row) {
+		return nil, nil
+	}
+	for i := range arms {
+		arm := &arms[i]
+		if arm.when == nil {
+			ok, err := IffConditionTruthyAt(b.args[0], row, b.mode)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return arm.then, nil
+			}
+		} else if ok, isNull := arm.when.GetValue(row); !isNull && ok {
+			return arm.then, nil
+		}
+	}
+	return fallback, nil
+}
+
+func evalConditional(parameters []*vector.Vector, result vector.FunctionResultWrapper, length int, selection *FunctionSelectList, isIF bool, mode SQLCompatibilityMode) error {
+	branches := conditionalBranches{args: parameters, selection: selection, isIF: isIF, mode: mode}
 	rett := result.GetResultVector().GetType()
 	switch rett.Oid {
 	case types.T_bit:
-		return generalIffFn[uint64](parameters, result, proc, length, selectList)
+		return writeBranch[uint64](branches, result, length)
 	case types.T_int8:
-		return generalIffFn[int8](parameters, result, proc, length, selectList)
+		return writeBranch[int8](branches, result, length)
 	case types.T_int16:
-		return generalIffFn[int16](parameters, result, proc, length, selectList)
+		return writeBranch[int16](branches, result, length)
 	case types.T_int32:
-		return generalIffFn[int32](parameters, result, proc, length, selectList)
+		return writeBranch[int32](branches, result, length)
 	case types.T_int64:
-		return generalIffFn[int64](parameters, result, proc, length, selectList)
+		return writeBranch[int64](branches, result, length)
 	case types.T_uint8:
-		return generalIffFn[uint8](parameters, result, proc, length, selectList)
+		return writeBranch[uint8](branches, result, length)
 	case types.T_uint16:
-		return generalIffFn[uint16](parameters, result, proc, length, selectList)
+		return writeBranch[uint16](branches, result, length)
 	case types.T_uint32:
-		return generalIffFn[uint32](parameters, result, proc, length, selectList)
+		return writeBranch[uint32](branches, result, length)
 	case types.T_uint64:
-		return generalIffFn[uint64](parameters, result, proc, length, selectList)
+		return writeBranch[uint64](branches, result, length)
 	case types.T_float32:
-		return generalIffFn[float32](parameters, result, proc, length, selectList)
+		return writeBranch[float32](branches, result, length)
 	case types.T_float64:
-		return generalIffFn[float64](parameters, result, proc, length, selectList)
+		return writeBranch[float64](branches, result, length)
 	case types.T_uuid:
-		return generalIffFn[types.Uuid](parameters, result, proc, length, selectList)
+		return writeBranch[types.Uuid](branches, result, length)
 	case types.T_bool:
-		return generalIffFn[bool](parameters, result, proc, length, selectList)
+		return writeBranch[bool](branches, result, length)
 	case types.T_date:
-		return generalIffFn[types.Date](parameters, result, proc, length, selectList)
+		return writeBranch[types.Date](branches, result, length)
 	case types.T_datetime:
-		return generalIffFn[types.Datetime](parameters, result, proc, length, selectList)
+		return writeBranch[types.Datetime](branches, result, length)
 	case types.T_decimal64:
-		return generalIffFn[types.Decimal64](parameters, result, proc, length, selectList)
+		return writeBranch[types.Decimal64](branches, result, length)
 	case types.T_decimal128:
-		return generalIffFn[types.Decimal128](parameters, result, proc, length, selectList)
+		return writeBranch[types.Decimal128](branches, result, length)
 	case types.T_decimal256:
-		return generalIffFn[types.Decimal256](parameters, result, proc, length, selectList)
+		return writeBranch[types.Decimal256](branches, result, length)
 	case types.T_time:
-		return generalIffFn[types.Time](parameters, result, proc, length, selectList)
+		return writeBranch[types.Time](branches, result, length)
 	case types.T_timestamp:
-		return generalIffFn[types.Timestamp](parameters, result, proc, length, selectList)
+		return writeBranch[types.Timestamp](branches, result, length)
 	case types.T_enum:
-		return generalIffFn[types.Enum](parameters, result, proc, length, selectList)
+		return writeBranch[types.Enum](branches, result, length)
 	case types.T_char, types.T_varchar, types.T_binary, types.T_varbinary,
 		types.T_blob, types.T_text, types.T_datalink, types.T_json,
 		types.T_array_float32, types.T_array_float64,
 		types.T_array_bf16, types.T_array_float16, types.T_array_int8, types.T_array_uint8:
-		return strIffFn(parameters, result, proc, length, selectList)
+		return writeBranchBytes(branches, result, length)
 	}
 	panic("unreached code")
 }
 
-func generalIffFn[T constraints.Integer | constraints.Float | bool | types.Date | types.Datetime |
-	types.Decimal64 | types.Decimal128 | types.Decimal256 | types.Timestamp | types.Uuid](vecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	p2 := vector.GenerateFunctionFixedTypeParameter[T](vecs[1])
-	p3 := vector.GenerateFunctionFixedTypeParameter[T](vecs[2])
+// A single flat boolean predicate can be read without an accessor.
+// Keep typed accessors for the result arms, which can be NULL or const.
+func (b conditionalBranches) simpleCondition() []bool {
+	v := b.args[0]
+	if len(b.args) != 3 || v.GetType().Oid != types.T_bool || v.IsConst() || v.GetNulls().Any() || !b.selection.ShouldEvalAllRow() {
+		return nil
+	}
+	return vector.MustFixedColWithTypeCheck[bool](v)
+}
 
+func writeBranch[T types.FixedSizeTExceptStrType](b conditionalBranches, result vector.FunctionResultWrapper, length int) error {
 	rs := vector.MustFunctionResult[T](result)
-	mode := CompatibilityModeFromProcess(proc)
-	var zero T
-	for i := uint64(0); i < uint64(length); i++ {
-		if iffRowSkipped(selectList, i) {
-			if err := rs.Append(zero, true); err != nil {
-				return err
+	if b.selection.skipsBatch(length) {
+		rs.SetNullResult(uint64(length))
+		return nil
+	}
+	var local [4]whenBranch[T]
+	arms, fallback := prepareBranches(b, result, vector.OptGetParamFromWrapper[T], local[:0])
+	out := result.GetResultVector()
+	values := vector.MustFixedColNoTypeCheck[T](out)
+	if cond := b.simpleCondition(); cond != nil {
+		then := arms[0].then
+		for i, ok := range cond[:length] {
+			src := fallback
+			if ok {
+				src = then
 			}
-			continue
+			v, null := src.GetValue(uint64(i))
+			if null {
+				out.GetNulls().Add(uint64(i))
+			}
+			values[i] = v
 		}
-		truth, err := IffConditionTruthyAt(vecs[0], i, mode)
+		return nil
+	}
+	for i := 0; i < length; i++ {
+		src, err := selectBranch(b, arms, fallback, uint64(i))
 		if err != nil {
 			return err
 		}
-		if truth {
-			if err := rs.Append(p2.GetValue(i)); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(p3.GetValue(i)); err != nil {
-				return err
-			}
+		if src == nil {
+			out.GetNulls().Add(uint64(i))
+			continue
 		}
+		v, null := src.GetValue(uint64(i))
+		if null {
+			out.GetNulls().Add(uint64(i))
+		}
+		values[i] = v
 	}
 	return nil
 }
 
-func strIffFn(vecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	p2 := vector.GenerateFunctionStrParameter(vecs[1])
-	p3 := vector.GenerateFunctionStrParameter(vecs[2])
-
-	rs := vector.MustFunctionResult[types.Varlena](result)
-	mode := CompatibilityModeFromProcess(proc)
-	for i := uint64(0); i < uint64(length); i++ {
-		if iffRowSkipped(selectList, i) {
-			if err := rs.AppendBytes(nil, true); err != nil {
+func writeBranchBytes(b conditionalBranches, result vector.FunctionResultWrapper, length int) error {
+	out := vector.MustFunctionResult[types.Varlena](result)
+	if b.selection.skipsBatch(length) {
+		out.SetNullResult(uint64(length))
+		return nil
+	}
+	var local [4]whenBranch[types.Varlena]
+	arms, fallback := prepareBranches(b, result, vector.OptGetBytesParamFromWrapper, local[:0])
+	if cond := b.simpleCondition(); cond != nil {
+		then := arms[0].then
+		for i, ok := range cond[:length] {
+			src := fallback
+			if ok {
+				src = then
+			}
+			if err := out.AppendBytes(src.GetStrValue(uint64(i))); err != nil {
 				return err
 			}
-			continue
 		}
-		truth, err := IffConditionTruthyAt(vecs[0], i, mode)
+		return nil
+	}
+	for i := 0; i < length; i++ {
+		src, err := selectBranch(b, arms, fallback, uint64(i))
 		if err != nil {
 			return err
 		}
-		if truth {
-			if err := rs.AppendBytes(p2.GetStrValue(i)); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.AppendBytes(p3.GetStrValue(i)); err != nil {
-				return err
-			}
+		var data []byte
+		null := true
+		if src != nil {
+			data, null = src.GetStrValue(uint64(i))
 		}
-	}
-	return nil
-}
-
-func iffRowSkipped(selectList *FunctionSelectList, row uint64) bool {
-	return selectList != nil && (selectList.IgnoreAllRow() ||
-		(!selectList.ShouldEvalAllRow() && selectList.Contains(row)))
-}
-
-func operatorUnaryPlus[T constraints.Integer | constraints.Float | types.Decimal64 | types.Decimal128 | types.Decimal256](parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[T](parameters[0])
-	rs := vector.MustFunctionResult[T](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		if err := rs.Append(p1.GetValue(i)); err != nil {
+		if err := out.AppendBytes(data, null); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func operatorUnaryMinus[T constraints.Signed | constraints.Float](parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[T](parameters[0])
-	rs := vector.MustFunctionResult[T](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v, null := p1.GetValue(i)
-		if err := rs.Append(-v, null); err != nil {
-			return err
-		}
-	}
-	return nil
+func operatorUnaryPlus[T constraints.Integer | constraints.Float | types.Decimal64 | types.Decimal128 | types.Decimal256](parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, func(v T) T { return v }, selectList)
 }
 
-func operatorUnaryMinusDecimal64(parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[types.Decimal64](parameters[0])
-	rs := vector.MustFunctionResult[types.Decimal64](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v, null := p1.GetValue(i)
-		if null {
-			if err := rs.Append(v, true); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(v.Minus(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+func operatorUnaryMinus[T constraints.Signed | constraints.Float](parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, func(v T) T { return -v }, selectList)
 }
 
-func operatorUnaryMinusDecimal128(parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[types.Decimal128](parameters[0])
-	rs := vector.MustFunctionResult[types.Decimal128](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v, null := p1.GetValue(i)
-		if null {
-			if err := rs.Append(v, true); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(v.Minus(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+func operatorUnaryMinusDecimal64(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, types.Decimal64.Minus, selectList)
 }
 
-func operatorUnaryMinusDecimal256(parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[types.Decimal256](parameters[0])
-	rs := vector.MustFunctionResult[types.Decimal256](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v, null := p1.GetValue(i)
-		if null {
-			if err := rs.Append(v, true); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(v.Minus(), false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+func operatorUnaryMinusDecimal128(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, types.Decimal128.Minus, selectList)
+}
+
+func operatorUnaryMinusDecimal256(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, types.Decimal256.Minus, selectList)
 }
 
 func funcBitInversion[T constraints.Integer](x T) uint64 {
@@ -932,172 +784,84 @@ func funcBitInversion[T constraints.Integer](x T) uint64 {
 	}
 }
 
-func operatorUnaryTilde[T constraints.Integer](parameters []*vector.Vector, result vector.FunctionResultWrapper, _ *process.Process, length int, selectList *FunctionSelectList) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[T](parameters[0])
-	rs := vector.MustFunctionResult[uint64](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v, null := p1.GetValue(i)
-		if null {
-			if err := rs.Append(0, true); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(funcBitInversion(v), null); err != nil {
-				return err
-			}
-		}
-
-	}
-	return nil
+func operatorUnaryTilde[T constraints.Integer](parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return opUnaryFixedToFixed(parameters, result, proc, length, funcBitInversion[T], selectList)
 }
 
 func operatorOpIs(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
 	if !parameters[1].IsConst() || parameters[1].IsConstNull() {
 		return moerr.NewInternalError(proc.Ctx, "second parameter of IS must be TRUE or FALSE")
 	}
-	p1 := vector.GenerateFunctionFixedTypeParameter[bool](parameters[0])
-	p2 := vector.GenerateFunctionFixedTypeParameter[bool](parameters[1])
-	rs := vector.MustFunctionResult[bool](result)
-	v2, _ := p2.GetValue(0)
-	if v2 {
-		for i := uint64(0); i < uint64(length); i++ {
-			v1, null1 := p1.GetValue(i)
-			if err := rs.Append(!null1 && v1, false); err != nil {
-				return err
-			}
-		}
-	} else {
-		for i := uint64(0); i < uint64(length); i++ {
-			v1, null1 := p1.GetValue(i)
-			if err := rs.Append(!null1 && !v1, false); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+	want := vector.GetFixedAtNoTypeCheck[bool](parameters[1], 0)
+	return evalIs(parameters[0], result, length, selectList, want, false)
 }
 
 func operatorOpIsNot(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
 	if !parameters[1].IsConst() || parameters[1].IsConstNull() {
 		return moerr.NewInternalError(proc.Ctx, "second parameter of IS NOT must be TRUE or FALSE")
 	}
-	p1 := vector.GenerateFunctionFixedTypeParameter[bool](parameters[0])
-	p2 := vector.GenerateFunctionFixedTypeParameter[bool](parameters[1])
-	rs := vector.MustFunctionResult[bool](result)
-	v2, _ := p2.GetValue(0)
-	if v2 {
-		for i := uint64(0); i < uint64(length); i++ {
-			v1, null1 := p1.GetValue(i)
-			if err := rs.Append(null1 || !v1, false); err != nil {
-				return err
-			}
-		}
-	} else {
-		for i := uint64(0); i < uint64(length); i++ {
-			v1, null1 := p1.GetValue(i)
-			if err := rs.Append(null1 || v1, false); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+	want := vector.GetFixedAtNoTypeCheck[bool](parameters[1], 0)
+	return evalIs(parameters[0], result, length, selectList, want, true)
 }
 
 func operatorOpIsNull(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	rs := vector.MustFunctionResult[bool](result)
-
-	if parameters[0].IsConst() {
-		val := parameters[0].IsConstNull()
-		for i := uint64(0); i < uint64(length); i++ {
-			if err := rs.Append(val, false); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	null := parameters[0].GetNulls()
-	if null.IsEmpty() {
-		for i := uint64(0); i < uint64(length); i++ {
-			if err := rs.Append(false, false); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	for i := uint64(0); i < uint64(length); i++ {
-		if err := rs.Append(null.Contains(i), false); err != nil {
-			return err
-		}
-	}
-	return nil
+	return evalIsNull(parameters[0], result, length, selectList, false)
 }
 
 func operatorOpIsNotNull(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	rs := vector.MustFunctionResult[bool](result)
-
-	if parameters[0].IsConst() {
-		val := !parameters[0].IsConstNull()
-		for i := uint64(0); i < uint64(length); i++ {
-			if err := rs.Append(val, false); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	null := parameters[0].GetNulls()
-	if !null.Any() {
-		for i := uint64(0); i < uint64(length); i++ {
-			if err := rs.Append(true, false); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	for i := uint64(0); i < uint64(length); i++ {
-		if err := rs.Append(!null.Contains(i), false); err != nil {
-			return err
-		}
-	}
-	return nil
+	return evalIsNull(parameters[0], result, length, selectList, true)
 }
 
 func operatorIsTrue(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	return funcIs(parameters, result, length, false, true)
+	return evalIs(parameters[0], result, length, selectList, true, false)
 }
 
 func operatorIsFalse(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	return funcIs(parameters, result, length, false, false)
+	return evalIs(parameters[0], result, length, selectList, false, false)
 }
 
 func operatorIsNotFalse(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	return funcIs(parameters, result, length, true, true)
+	return evalIs(parameters[0], result, length, selectList, false, true)
 }
 
 func operatorIsNotTrue(parameters []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	return funcIs(parameters, result, length, true, false)
+	return evalIs(parameters[0], result, length, selectList, true, true)
 }
 
-func funcIs(parameters []*vector.Vector, result vector.FunctionResultWrapper, length int, nullValue bool, require bool) error {
-	p1 := vector.GenerateFunctionFixedTypeParameter[bool](parameters[0])
+func evalIs(v *vector.Vector, result vector.FunctionResultWrapper, length int, selection *FunctionSelectList, want, negate bool) error {
+	if selection.skipsBatch(length) {
+		vector.MustFunctionResult[bool](result).SetNullResult(uint64(length))
+		return nil
+	}
+	out := result.GetResultVector()
+	values := vector.MustFixedColNoTypeCheck[bool](out)
+	result.UseOptFunctionParamFrame(1)
+	in := vector.OptGetParamFromWrapper[bool](result, 0, v)
+	for i := 0; i < length; i++ {
+		x, null := in.GetValue(uint64(i))
+		values[i] = (!null && x == want) != negate
+	}
+	markUnselected(out.GetNulls(), length, selection)
+	return nil
+}
 
-	rs := vector.MustFunctionResult[bool](result)
-	for i := uint64(0); i < uint64(length); i++ {
-		v1, null1 := p1.GetValue(i)
-		if null1 {
-			if err := rs.Append(nullValue, false); err != nil {
-				return err
-			}
-		} else {
-			if err := rs.Append(v1 == require, false); err != nil {
-				return err
-			}
+func evalIsNull(v *vector.Vector, result vector.FunctionResultWrapper, length int, selection *FunctionSelectList, negate bool) error {
+	if selection.skipsBatch(length) {
+		vector.MustFunctionResult[bool](result).SetNullResult(uint64(length))
+		return nil
+	}
+	out := result.GetResultVector()
+	values := vector.MustFixedColNoTypeCheck[bool](out)
+	if v.IsConst() || !v.GetNulls().Any() {
+		value := v.IsConstNull() != negate
+		for i := 0; i < length; i++ {
+			values[i] = value
+		}
+	} else {
+		for i := 0; i < length; i++ {
+			values[i] = v.GetNulls().Contains(uint64(i)) != negate
 		}
 	}
+	markUnselected(out.GetNulls(), length, selection)
 	return nil
 }

@@ -31,7 +31,7 @@ import (
 	"hash/crc32"
 	"math"
 	"math/bits"
-	"net"
+	"net/netip"
 	"runtime"
 	"sort"
 	"strconv"
@@ -47,7 +47,6 @@ import (
 	"github.com/matrixorigin/matrixone/pkg/common/mpool"
 	"github.com/matrixorigin/matrixone/pkg/common/system"
 	"github.com/matrixorigin/matrixone/pkg/common/util"
-	"github.com/matrixorigin/matrixone/pkg/container/nulls"
 	"github.com/matrixorigin/matrixone/pkg/container/types"
 	"github.com/matrixorigin/matrixone/pkg/container/vector"
 	"github.com/matrixorigin/matrixone/pkg/datalink"
@@ -5085,803 +5084,176 @@ func hexEncodeUint64(xs uint64) string {
 	return fmt.Sprintf("%X", xs)
 }
 
-// Inet6Aton converts an IPv6 or IPv4 address string to a binary representation.
-// IPv4 addresses return 4 bytes, IPv6 addresses return 16 bytes.
-// Invalid addresses return NULL.
-func Inet6Aton(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
-	rs := vector.MustFunctionResult[types.Varlena](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
-		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
+// Keep the existing treatment of IPv4-mapped IPv6 as IPv4. ParseAddr
+// also accepts zones, which the SQL functions have never accepted.
+func parseIPAddress(raw []byte) netip.Addr {
+	addr, err := netip.ParseAddr(functionUtil.QuickBytesToStr(raw))
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}
 	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip == nil {
-				// Invalid IP: return NULL for all rows
-				nulls.AddRange(rsNull, 0, uint64(length))
-			} else {
-				var resultBytes []byte
-				if ip4 := ip.To4(); ip4 != nil {
-					// IPv4: return 4 bytes
-					resultBytes = ip4
-				} else {
-					// IPv6: return 16 bytes
-					resultBytes = ip
-				}
-				rowCount := uint64(length)
-				for i := uint64(0); i < rowCount; i++ {
-					if err := rs.AppendMustBytesValue(resultBytes); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
-	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				if err := rs.AppendMustNullForBytesResult(); err != nil {
-					return err
-				}
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip == nil {
-				// Invalid IP: return NULL
-				if err := rs.AppendMustNullForBytesResult(); err != nil {
-					return err
-				}
-			} else {
-				var resultBytes []byte
-				if ip4 := ip.To4(); ip4 != nil {
-					resultBytes = ip4
-				} else {
-					resultBytes = ip
-				}
-				if err := rs.AppendMustBytesValue(resultBytes); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		ipStr := functionUtil.QuickBytesToStr(v1)
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			// Invalid IP: return NULL
-			if err := rs.AppendMustNullForBytesResult(); err != nil {
-				return err
-			}
-		} else {
-			var resultBytes []byte
-			if ip4 := ip.To4(); ip4 != nil {
-				resultBytes = ip4
-			} else {
-				resultBytes = ip
-			}
-			if err := rs.AppendMustBytesValue(resultBytes); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return addr.Unmap()
 }
 
-// Inet6Ntoa converts a binary representation of an IPv6 or IPv4 address to a string.
-// Input can be 4 bytes (IPv4) or 16 bytes (IPv6).
-// Invalid input returns NULL.
+func Inet6Aton(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
+	return convertInet6(ivecs[0], result, length, selectList, true)
+}
+
 func Inet6Ntoa(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
+	return convertInet6(ivecs[0], result, length, selectList, false)
+}
+
+// Append copies the value, so one scratch buffer suffices for the batch.
+func convertInet6(v *vector.Vector, result vector.FunctionResultWrapper, length int, selection *FunctionSelectList, toBinary bool) error {
 	rs := vector.MustFunctionResult[types.Varlena](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
-		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			var resultStr string
-			if len(v1) == 4 {
-				// IPv4: 4 bytes
-				ip := net.IP(v1)
-				resultStr = ip.String()
-			} else if len(v1) == 16 {
-				// IPv6: 16 bytes
-				ip := net.IP(v1)
-				// Check if it's an IPv4-mapped IPv6 address (::ffff:x.x.x.x)
-				if ip4 := ip.To4(); ip4 != nil && isIPv4Mapped(ip) {
-					resultStr = ip4.String()
-				} else {
-					resultStr = ip.String()
-				}
-			} else {
-				// Invalid length: return NULL for all rows
-				nulls.AddRange(rsNull, 0, uint64(length))
-				return nil
-			}
-			rowCount := uint64(length)
-			for i := uint64(0); i < rowCount; i++ {
-				if err := rs.AppendMustBytesValue(functionUtil.QuickStrToBytes(resultStr)); err != nil {
-					return err
-				}
-			}
-		}
+	if !prepareStrictResult(rs, length, selection, v) {
 		return nil
 	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				if err := rs.AppendMustNullForBytesResult(); err != nil {
-					return err
-				}
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			var resultStr string
-			if len(v1) == 4 {
-				ip := net.IP(v1)
-				resultStr = ip.String()
-			} else if len(v1) == 16 {
-				ip := net.IP(v1)
-				if ip4 := ip.To4(); ip4 != nil && isIPv4Mapped(ip) {
-					resultStr = ip4.String()
-				} else {
-					resultStr = ip.String()
-				}
-			} else {
-				// Invalid length: return NULL
-				if err := rs.AppendMustNullForBytesResult(); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := rs.AppendMustBytesValue(functionUtil.QuickStrToBytes(resultStr)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		var resultStr string
-		if len(v1) == 4 {
-			ip := net.IP(v1)
-			resultStr = ip.String()
-		} else if len(v1) == 16 {
-			ip := net.IP(v1)
-			if ip4 := ip.To4(); ip4 != nil && isIPv4Mapped(ip) {
-				resultStr = ip4.String()
-			} else {
-				resultStr = ip.String()
-			}
-		} else {
-			// Invalid length: return NULL
-			if err := rs.AppendMustNullForBytesResult(); err != nil {
+	rs.UseOptFunctionParamFrame(1)
+	src := vector.OptGetBytesParamFromWrapper(rs, 0, v)
+	var buf [40]byte
+	var data []byte
+	constant := v.IsConst()
+	for i := range uint64(length) {
+		if !constant && functionRowSkipped(selection, i) {
+			if err := rs.AppendBytes(nil, true); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := rs.AppendMustBytesValue(functionUtil.QuickStrToBytes(resultStr)); err != nil {
+		raw, null := src.GetStrValue(i)
+		data = nil
+		if !null {
+			if toBinary {
+				addr := parseIPAddress(raw)
+				if addr.Is4() {
+					bytes := addr.As4()
+					data = append(buf[:0], bytes[:]...)
+				} else if addr.Is6() {
+					bytes := addr.As16()
+					data = append(buf[:0], bytes[:]...)
+				}
+			} else if addr, ok := netip.AddrFromSlice(raw); ok {
+				data = addr.Unmap().AppendTo(buf[:0])
+			}
+		}
+		if constant {
+			if data == nil {
+				rs.SetNullResult(uint64(length))
+				return nil
+			}
+			return appendRepeatedBytesResultWithSelection(rs, data, length, selection)
+		}
+		if err := rs.AppendBytes(data, data == nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// isIPv4Mapped checks if an IPv6 address is IPv4-mapped (::ffff:x.x.x.x)
-func isIPv4Mapped(ip net.IP) bool {
-	if len(ip) != 16 {
-		return false
-	}
-	// Check for ::ffff: prefix
-	return ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0 &&
-		ip[4] == 0 && ip[5] == 0 && ip[6] == 0 && ip[7] == 0 &&
-		ip[8] == 0 && ip[9] == 0 && ip[10] == 0xff && ip[11] == 0xff
-}
-
-// InetAton converts an IPv4 address string to an unsigned integer.
-// Returns NULL for invalid addresses.
-// Formula: a.b.c.d = a*256^3 + b*256^2 + c*256 + d
 func InetAton(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
 	rs := vector.MustFunctionResult[uint64](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rss := vector.MustFixedColNoTypeCheck[uint64](rsVec)
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
+	if !prepareStrictResult(rs, length, selectList, ivecs[0]) {
+		return nil
+	}
+	rs.UseOptFunctionParamFrame(1)
+	src := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
+	out := rs.GetResultVector()
+	values := vector.MustFixedColNoTypeCheck[uint64](out)
+	if ivecs[0].IsConst() {
+		raw, _ := src.GetStrValue(0)
+		addr := parseIPAddress(raw)
+		if !addr.Is4() {
+			rs.SetNullResult(uint64(length))
 			return nil
 		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip == nil {
-				// Invalid IP: return NULL for all rows
-				nulls.AddRange(rsNull, 0, uint64(length))
-			} else {
-				ip4 := ip.To4()
-				if ip4 == nil {
-					// Not IPv4: return NULL
-					nulls.AddRange(rsNull, 0, uint64(length))
-				} else {
-					// Convert to uint32: a.b.c.d = a*256^3 + b*256^2 + c*256 + d
-					resultVal := uint64(ip4[0])<<24 | uint64(ip4[1])<<16 | uint64(ip4[2])<<8 | uint64(ip4[3])
-					rowCount := uint64(length)
-					for i := uint64(0); i < rowCount; i++ {
-						rss[i] = resultVal
-					}
-				}
-			}
+		bytes := addr.As4()
+		v := uint64(binary.BigEndian.Uint32(bytes[:]))
+		for i := range length {
+			values[i] = v
 		}
 		return nil
 	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip == nil {
-				// Invalid IP: return NULL
-				rsNull.Add(i)
-			} else {
-				ip4 := ip.To4()
-				if ip4 == nil {
-					// Not IPv4: return NULL
-					rsNull.Add(i)
-				} else {
-					// Convert to uint32
-					rss[i] = uint64(ip4[0])<<24 | uint64(ip4[1])<<16 | uint64(ip4[2])<<8 | uint64(ip4[3])
-				}
-			}
+	ns := out.GetNulls()
+	for i := range uint64(length) {
+		if ns.Contains(i) {
+			continue
 		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		ipStr := functionUtil.QuickBytesToStr(v1)
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			// Invalid IP: return NULL
-			rsNull.Add(i)
-		} else {
-			ip4 := ip.To4()
-			if ip4 == nil {
-				// Not IPv4: return NULL
-				rsNull.Add(i)
-			} else {
-				// Convert to uint32
-				rss[i] = uint64(ip4[0])<<24 | uint64(ip4[1])<<16 | uint64(ip4[2])<<8 | uint64(ip4[3])
-			}
+		raw, _ := src.GetStrValue(i)
+		addr := parseIPAddress(raw)
+		if !addr.Is4() {
+			ns.Add(i)
+			continue
 		}
+		bytes := addr.As4()
+		values[i] = uint64(binary.BigEndian.Uint32(bytes[:]))
 	}
 	return nil
 }
 
-// InetNtoa converts an unsigned integer to an IPv4 address string.
-// Returns NULL for invalid input.
-// Supports uint64, uint32, int64, int32 types.
+// INET_NTOA uses the low 32 bits for both signed and unsigned arguments.
+func formatIPv4[T int32 | uint32 | int64 | uint64](n T) string {
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], uint32(n))
+	return netip.AddrFrom4(raw).String()
+}
+
 func InetNtoa(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	argType := ivecs[0].GetType()
-
-	switch argType.Oid {
-	case types.T_uint64:
-		return opUnaryFixedToStr[uint64](ivecs, result, proc, length, func(val uint64) string {
-			ipVal := uint32(val & 0xFFFFFFFF)
-			ip := net.IPv4(
-				byte(ipVal>>24),
-				byte(ipVal>>16&0xFF),
-				byte(ipVal>>8&0xFF),
-				byte(ipVal&0xFF),
-			)
-			return ip.String()
-		}, selectList)
-	case types.T_uint32:
-		return opUnaryFixedToStr[uint32](ivecs, result, proc, length, func(val uint32) string {
-			ip := net.IPv4(
-				byte(val>>24),
-				byte(val>>16&0xFF),
-				byte(val>>8&0xFF),
-				byte(val&0xFF),
-			)
-			return ip.String()
-		}, selectList)
-	case types.T_int64:
-		return opUnaryFixedToStr[int64](ivecs, result, proc, length, func(val int64) string {
-			// Treat as unsigned
-			ipVal := uint32(uint64(val) & 0xFFFFFFFF)
-			ip := net.IPv4(
-				byte(ipVal>>24),
-				byte(ipVal>>16&0xFF),
-				byte(ipVal>>8&0xFF),
-				byte(ipVal&0xFF),
-			)
-			return ip.String()
-		}, selectList)
+	switch ivecs[0].GetType().Oid {
 	case types.T_int32:
-		return opUnaryFixedToStr[int32](ivecs, result, proc, length, func(val int32) string {
-			// Treat as unsigned
-			ipVal := uint32(val)
-			ip := net.IPv4(
-				byte(ipVal>>24),
-				byte(ipVal>>16&0xFF),
-				byte(ipVal>>8&0xFF),
-				byte(ipVal&0xFF),
-			)
-			return ip.String()
-		}, selectList)
+		return opUnaryFixedToStr(ivecs, result, proc, length, formatIPv4[int32], selectList)
+	case types.T_int64:
+		return opUnaryFixedToStr(ivecs, result, proc, length, formatIPv4[int64], selectList)
+	case types.T_uint32:
+		return opUnaryFixedToStr(ivecs, result, proc, length, formatIPv4[uint32], selectList)
 	default:
-		// Fallback to uint64
-		return opUnaryFixedToStr[uint64](ivecs, result, proc, length, func(val uint64) string {
-			ipVal := uint32(val & 0xFFFFFFFF)
-			ip := net.IPv4(
-				byte(ipVal>>24),
-				byte(ipVal>>16&0xFF),
-				byte(ipVal>>8&0xFF),
-				byte(ipVal&0xFF),
-			)
-			return ip.String()
-		}, selectList)
+		return opUnaryFixedToStr(ivecs, result, proc, length, formatIPv4[uint64], selectList)
 	}
 }
 
-// IsIPv4 returns 1 if the argument is a valid IPv4 address, 0 otherwise.
-// Returns NULL if the input is NULL.
 func IsIPv4(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
-	rs := vector.MustFunctionResult[int64](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rss := vector.MustFixedColNoTypeCheck[int64](rsVec)
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
+	return opUnaryBytesToFixed(ivecs, result, proc, length, func(raw []byte) int64 {
+		if parseIPAddress(raw).Is4() {
+			return 1
 		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			var resultVal int64
-			if ip != nil && ip.To4() != nil {
-				// Valid IPv4 address
-				resultVal = 1
-			} else {
-				// Not a valid IPv4 address
-				resultVal = 0
-			}
-			rowCount := uint64(length)
-			for i := uint64(0); i < rowCount; i++ {
-				rss[i] = resultVal
-			}
-		}
-		return nil
-	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip != nil && ip.To4() != nil {
-				rss[i] = 1
-			} else {
-				rss[i] = 0
-			}
-		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		ipStr := functionUtil.QuickBytesToStr(v1)
-		ip := net.ParseIP(ipStr)
-		if ip != nil && ip.To4() != nil {
-			rss[i] = 1
-		} else {
-			rss[i] = 0
-		}
-	}
-	return nil
+		return 0
+	}, selectList)
 }
 
-// IsIPv6 returns 1 if the argument is a valid IPv6 address, 0 otherwise.
-// Returns NULL if the input is NULL.
 func IsIPv6(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
-	rs := vector.MustFunctionResult[int64](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rss := vector.MustFixedColNoTypeCheck[int64](rsVec)
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
+	return opUnaryBytesToFixed(ivecs, result, proc, length, func(raw []byte) int64 {
+		if parseIPAddress(raw).Is6() {
+			return 1
 		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			var resultVal int64
-			if ip != nil && ip.To4() == nil {
-				// Valid IPv6 address (not IPv4)
-				resultVal = 1
-			} else {
-				// Not a valid IPv6 address (could be IPv4 or invalid)
-				resultVal = 0
-			}
-			rowCount := uint64(length)
-			for i := uint64(0); i < rowCount; i++ {
-				rss[i] = resultVal
-			}
-		}
-		return nil
-	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			ipStr := functionUtil.QuickBytesToStr(v1)
-			ip := net.ParseIP(ipStr)
-			if ip != nil && ip.To4() == nil {
-				rss[i] = 1
-			} else {
-				rss[i] = 0
-			}
-		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		ipStr := functionUtil.QuickBytesToStr(v1)
-		ip := net.ParseIP(ipStr)
-		if ip != nil && ip.To4() == nil {
-			rss[i] = 1
-		} else {
-			rss[i] = 0
-		}
-	}
-	return nil
+		return 0
+	}, selectList)
 }
 
-// isIPv4Compat checks if an IPv6 address is IPv4-compatible (::a.b.c.d)
-// IPv4-compatible addresses have the first 12 bytes as zeros
-func isIPv4Compat(ip net.IP) bool {
-	if len(ip) != 16 {
-		return false
-	}
-	// Check for :: prefix (first 12 bytes are zeros)
-	return ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0 &&
-		ip[4] == 0 && ip[5] == 0 && ip[6] == 0 && ip[7] == 0 &&
-		ip[8] == 0 && ip[9] == 0 && ip[10] == 0 && ip[11] == 0 &&
-		// Last 4 bytes should not be all zeros (0.0.0.0 is not considered IPv4-compatible)
-		!(ip[12] == 0 && ip[13] == 0 && ip[14] == 0 && ip[15] == 0)
-}
-
-// IsIPv4Compat returns 1 if the argument is a valid IPv4-compatible IPv6 address, 0 otherwise.
-// Returns NULL if the input is NULL.
-// The input should be a binary representation from INET6_ATON (16 bytes for IPv6).
+// Compatible addresses use a zero 96-bit prefix and a nonzero IPv4 tail.
 func IsIPv4Compat(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
-	rs := vector.MustFunctionResult[int64](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rss := vector.MustFixedColNoTypeCheck[int64](rsVec)
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
-		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			var resultVal int64
-			if len(v1) == 16 {
-				ip := net.IP(v1)
-				if isIPv4Compat(ip) {
-					resultVal = 1
-				} else {
-					resultVal = 0
-				}
-			} else {
-				// Invalid length: not a valid IPv6 binary representation
-				resultVal = 0
-			}
-			rowCount := uint64(length)
-			for i := uint64(0); i < rowCount; i++ {
-				rss[i] = resultVal
-			}
-		}
-		return nil
-	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			if len(v1) == 16 {
-				ip := net.IP(v1)
-				if isIPv4Compat(ip) {
-					rss[i] = 1
-				} else {
-					rss[i] = 0
-				}
-			} else {
-				rss[i] = 0
-			}
-		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		if len(v1) == 16 {
-			ip := net.IP(v1)
-			if isIPv4Compat(ip) {
-				rss[i] = 1
-			} else {
-				rss[i] = 0
-			}
-		} else {
-			rss[i] = 0
-		}
-	}
-	return nil
+	return binaryIPPredicate(ivecs[0], result, length, selectList, false)
 }
 
-// IsIPv4Mapped returns 1 if the argument is a valid IPv4-mapped IPv6 address, 0 otherwise.
-// Returns NULL if the input is NULL.
-// The input should be a binary representation from INET6_ATON (16 bytes for IPv6).
-// IPv4-mapped addresses have the format ::ffff:a.b.c.d
 func IsIPv4Mapped(ivecs []*vector.Vector, result vector.FunctionResultWrapper, proc *process.Process, length int, selectList *FunctionSelectList) error {
-	result.UseOptFunctionParamFrame(1)
+	return binaryIPPredicate(ivecs[0], result, length, selectList, true)
+}
+
+func binaryIPPredicate(v *vector.Vector, result vector.FunctionResultWrapper, length int, selection *FunctionSelectList, mapped bool) error {
 	rs := vector.MustFunctionResult[int64](result)
-	p1 := vector.OptGetBytesParamFromWrapper(rs, 0, ivecs[0])
-	rsVec := rs.GetResultVector()
-	rss := vector.MustFixedColNoTypeCheck[int64](rsVec)
-	rsNull := rsVec.GetNulls()
-
-	c1 := ivecs[0].IsConst()
-	rsAnyNull := false
-
-	if selectList != nil {
-		if selectList.IgnoreAllRow() {
-			nulls.AddRange(rsNull, 0, uint64(length))
-			return nil
-		}
-		if !selectList.ShouldEvalAllRow() {
-			rsAnyNull = true
-			for i := range selectList.SelectList {
-				if selectList.Contains(uint64(i)) {
-					rsNull.Add(uint64(i))
-				}
-			}
-		}
-	}
-
-	if c1 {
-		v1, null1 := p1.GetStrValue(0)
-		if null1 {
-			nulls.AddRange(rsNull, 0, uint64(length))
-		} else {
-			var resultVal int64
-			if len(v1) == 16 {
-				ip := net.IP(v1)
-				if isIPv4Mapped(ip) {
-					resultVal = 1
-				} else {
-					resultVal = 0
-				}
-			} else {
-				// Invalid length: not a valid IPv6 binary representation
-				resultVal = 0
-			}
-			rowCount := uint64(length)
-			for i := uint64(0); i < rowCount; i++ {
-				rss[i] = resultVal
-			}
-		}
+	if !prepareStrictResult(rs, length, selection, v) {
 		return nil
 	}
-
-	// basic case
-	if p1.WithAnyNullValue() || rsAnyNull {
-		nulls.Or(rsNull, ivecs[0].GetNulls(), rsNull)
-		rowCount := uint64(length)
-		for i := uint64(0); i < rowCount; i++ {
-			if rsNull.Contains(i) {
-				continue
-			}
-			v1, _ := p1.GetStrValue(i)
-			if len(v1) == 16 {
-				ip := net.IP(v1)
-				if isIPv4Mapped(ip) {
-					rss[i] = 1
-				} else {
-					rss[i] = 0
-				}
-			} else {
-				rss[i] = 0
-			}
+	rs.UseOptFunctionParamFrame(1)
+	src := vector.OptGetBytesParamFromWrapper(rs, 0, v)
+	values := vector.MustFixedColNoTypeCheck[int64](rs.GetResultVector())
+	for i := range uint64(length) {
+		raw, _ := src.GetStrValue(i)
+		values[i] = 0
+		if len(raw) != 16 || binary.BigEndian.Uint64(raw) != 0 {
+			continue
 		}
-		return nil
-	}
-
-	rowCount := uint64(length)
-	for i := uint64(0); i < rowCount; i++ {
-		v1, _ := p1.GetStrValue(i)
-		if len(v1) == 16 {
-			ip := net.IP(v1)
-			if isIPv4Mapped(ip) {
-				rss[i] = 1
-			} else {
-				rss[i] = 0
-			}
-		} else {
-			rss[i] = 0
+		prefix := binary.BigEndian.Uint32(raw[8:])
+		if (mapped && prefix == 0xffff) || (!mapped && prefix == 0 && binary.BigEndian.Uint32(raw[12:]) != 0) {
+			values[i] = 1
 		}
 	}
 	return nil

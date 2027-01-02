@@ -193,7 +193,8 @@ func TestComputeString_ValidJson(t *testing.T) {
 	raw := []byte(`{"a": 1, "b": "hello"}`)
 	paths := []*bytejson.Path{makePath(t, "$.a")}
 
-	bj, err := computeString(raw, paths)
+	bj, found, err := computeStringWithExists(raw, paths)
+	require.True(t, found)
 	require.NoError(t, err)
 	require.NotEqual(t, bytejson.Null, bj)
 	require.Equal(t, bytejson.TpCodeInt64, bj.Type)
@@ -203,7 +204,8 @@ func TestComputeString_InvalidJson(t *testing.T) {
 	raw := []byte(`not json`)
 	paths := []*bytejson.Path{makePath(t, "$.a")}
 
-	bj, err := computeString(raw, paths)
+	bj, found, err := computeStringWithExists(raw, paths)
+	require.False(t, found)
 	require.Error(t, err)
 	require.Equal(t, bytejson.Null, bj)
 }
@@ -212,7 +214,8 @@ func TestComputeString_EmptyArray(t *testing.T) {
 	raw := []byte(`[]`)
 	paths := []*bytejson.Path{makePath(t, "$[0]")}
 
-	bj, err := computeString(raw, paths)
+	bj, found, err := computeStringWithExists(raw, paths)
+	require.False(t, found)
 	require.NoError(t, err)
 	require.Equal(t, bytejson.Null, bj)
 }
@@ -221,7 +224,8 @@ func TestComputeString_StringValue(t *testing.T) {
 	raw := []byte(`{"a": "hello"}`)
 	paths := []*bytejson.Path{makePath(t, "$.a")}
 
-	bj, err := computeString(raw, paths)
+	bj, found, err := computeStringWithExists(raw, paths)
+	require.True(t, found)
 	require.NoError(t, err)
 	require.NotEqual(t, bytejson.Null, bj)
 	require.Equal(t, bytejson.TpCodeString, bj.Type)
@@ -231,7 +235,8 @@ func TestComputeStringSimple_ValidJson(t *testing.T) {
 	raw := []byte(`{"a": 1, "b": "hello"}`)
 	paths := []*bytejson.Path{makePath(t, "$.a")}
 
-	bj, err := computeStringSimple(raw, paths)
+	bj, found, err := computeStringSimpleWithExists(raw, paths)
+	require.True(t, found)
 	require.NoError(t, err)
 	require.NotEqual(t, bytejson.Null, bj)
 	require.Equal(t, bytejson.TpCodeInt64, bj.Type)
@@ -241,7 +246,8 @@ func TestComputeStringSimple_InvalidJson(t *testing.T) {
 	raw := []byte(`not json`)
 	paths := []*bytejson.Path{makePath(t, "$.a")}
 
-	bj, err := computeStringSimple(raw, paths)
+	bj, found, err := computeStringSimpleWithExists(raw, paths)
+	require.False(t, found)
 	require.Error(t, err)
 	require.Equal(t, bytejson.Null, bj)
 }
@@ -250,7 +256,8 @@ func TestComputeStringSimple_SimplePath(t *testing.T) {
 	raw := []byte(`{"a": {"b": 99}}`)
 	paths := []*bytejson.Path{makePath(t, "$.a.b")}
 
-	bj, err := computeStringSimple(raw, paths)
+	bj, found, err := computeStringSimpleWithExists(raw, paths)
+	require.True(t, found)
 	require.NoError(t, err)
 	require.NotEqual(t, bytejson.Null, bj)
 	require.Equal(t, bytejson.TpCodeInt64, bj.Type)
@@ -358,7 +365,7 @@ func TestGetPaths_AllConst(t *testing.T) {
 		makePath(t, "$.a"),
 		makePath(t, "$.b"),
 	}
-	op := &opBuiltInJsonExtract{
+	op := &extractPaths{
 		allConst: true,
 		npath:    2,
 		paths:    paths,
@@ -379,7 +386,7 @@ func TestGetPaths_NonConst(t *testing.T) {
 	p3 := makePath(t, "$.d")
 
 	paths := []*bytejson.Path{p0, p1, p2, p3}
-	op := &opBuiltInJsonExtract{
+	op := &extractPaths{
 		allConst: false,
 		npath:    2,
 		paths:    paths,
@@ -423,4 +430,41 @@ func TestJSONStringScalarOverloads(t *testing.T) {
 		_, cast := resolved.ShouldDoImplicitTypeCast()
 		require.False(t, cast, "unexpected cast for %s", oid)
 	}
+}
+
+func TestJSONExtractRetryInvalidPath(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	for _, tc := range []struct {
+		name string
+		oid  types.T
+		fn   fEvalFn
+	}{
+		{"json", types.T_json, newOpBuiltInJsonExtract().jsonExtract},
+		{"string", types.T_varchar, newOpBuiltInJsonExtract().jsonExtractString},
+		{"number", types.T_float64, newOpBuiltInJsonExtract().jsonExtractFloat64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, path := range []string{"$.x", "$[", "$[", "$.y", "$.x"} {
+				inputs := []FunctionTestInput{varcharCol(`{"x":42,"y":12}`), constValue(types.T_varchar, path)}
+				if path == "$[" {
+					requireFunctionError(t, proc, tc.fn, tc.oid, inputs...)
+				} else {
+					runJSONFunction(t, proc, tc.fn, tc.oid, nil, inputs...)
+				}
+			}
+		})
+	}
+}
+
+func TestJSONExtractDynamicPathsAndMasks(t *testing.T) {
+	proc := newScalarTestProcess(t)
+	op := newOpBuiltInJsonExtract()
+	fc := NewFunctionTestCase(proc, []FunctionTestInput{
+		constValue(types.T_varchar, `{"x":3,"y":5}`),
+		inputColumn(types.T_varchar, []string{"$.x", "$.x", "$[", "$.y", "$.x", "$.x"}, 4),
+	}, wantColumn(types.T_float64, []float64{3, 3, 0, 5, 0, 3}, 2, 4), op.jsonExtractFloat64).WithSelectList(&FunctionSelectList{AnyNull: true, SelectList: []bool{true, true, false, true, true, true}})
+	ok, msg := fc.RunAndFree()
+	require.True(t, ok, msg)
+	require.Empty(t, op.cached.paths)
+	requireFunction(t, proc, op.jsonExtractFloat64, wantColumn(types.T_float64, []float64{5}), varcharCol(`{"y":5}`), constValue(types.T_varchar, "$.y"))
 }
