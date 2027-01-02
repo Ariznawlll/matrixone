@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/config"
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	"github.com/matrixorigin/matrixone/pkg/pb/plan"
@@ -66,10 +65,7 @@ func (r *authorizationSnapshotReader) ReadSnapshot(ctx context.Context, _ timest
 // SQL admission is tested independently in the multi-CN restore/revoke cases.
 // This isolates warm admission cost; the engine-backed test covers same-S SQL.
 func TestAuthorizationCacheWarmAdmission(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", DefaultRole: "r", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	reader := &authorizationVersionReader{}
 	snapshot := timestamp.Timestamp{PhysicalTime: 100}
@@ -245,9 +241,7 @@ func TestAuthorizationAccountVersionIsSharedByRoleAdmission(t *testing.T) {
 // An allowed source read must not authorize a forbidden target write. Exercise
 // both orders because the result of a compound requirement is order-independent.
 func TestPrivilegeCacheCompoundDoesNotCarryAdmission(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "a", User: "u", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	ses.SetFromRealUser(true)
 	// This test isolates compound privilege evaluation after policy admission.
@@ -284,9 +278,7 @@ func TestPrivilegeCacheCompoundDoesNotCarryAdmission(t *testing.T) {
 func TestPrivilegeCacheRequiresSQLRole(t *testing.T) {
 	for _, typ := range []objectType{objectTypeTable, objectTypeView} {
 		t.Run(typ.String(), func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			bh := &backgroundExecTest{}
 			bh.init()
 			entry := privilegeEntriesMap[PrivilegeTypeSelect]

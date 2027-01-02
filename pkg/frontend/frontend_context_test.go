@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	"github.com/matrixorigin/matrixone/pkg/perfcounter"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers"
@@ -29,8 +28,7 @@ import (
 )
 
 func TestDoComQueryContextAfterParseFailure(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	for _, stale := range []bool{false, true} {
 		for _, state := range []string{"live", "canceled", "deadline"} {
 			t.Run(fmt.Sprintf("stale=%v/%s", stale, state), func(t *testing.T) {
@@ -67,8 +65,7 @@ func TestDoComQueryContextAfterParseFailure(t *testing.T) {
 }
 
 func TestBuildPlanRestoresRequestScope(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	counters := new(perfcounter.CounterSet)
 	original := perfcounter.AttachBuildPlanMarkKey(defines.AttachAccountId(t.Context(), 0), counters)
 	compiler := ses.GetTxnCompileCtx()

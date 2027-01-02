@@ -480,7 +480,7 @@ func (b *failingBeginBackgroundExec) Close() {
 
 func TestGetBackExecutorClosesWhenBeginFails(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	t.Cleanup(ses.Close)
 
 	txnOp := mock_frontend.NewMockTxnOperator(ctrl)
@@ -505,7 +505,7 @@ func TestGetBackExecutorUsesSessionTransactionMode(t *testing.T) {
 	}{{"begin", OPTION_BEGIN}, {"autocommit_disabled", OPTION_NOT_AUTOCOMMIT}} {
 		t.Run(mode.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			t.Cleanup(ses.Close)
 			staleTxn := mock_frontend.NewMockTxnOperator(ctrl)
 			sharedTxn := mock_frontend.NewMockTxnOperator(ctrl)

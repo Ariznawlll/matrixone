@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/defines"
 	"github.com/matrixorigin/matrixone/pkg/pb/timestamp"
 	"github.com/prashantv/gostub"
@@ -272,7 +271,7 @@ func compoundTablePrivileges(tables ...string) *privilege {
 // actual warm privilege-cache reads without starting an engine or stubbing admission.
 func newCompoundPrivilegeSession(t *testing.T, grants map[int64][]string, inherited map[int64][]int64, cacheEnabled, secondary bool) (*Session, *backgroundExecTest) {
 	t.Helper()
-	ses := newSes(gomock.NewController(t))
+	ses := newAuthSession(t)
 	t.Cleanup(ses.Close)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "account", User: "reader", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 	stub := gostub.Stub(&privilegeCacheIsEnabled, func(context.Context, *Session) (bool, error) { return cacheEnabled, nil })

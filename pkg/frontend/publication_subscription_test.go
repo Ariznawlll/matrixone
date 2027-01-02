@@ -72,8 +72,8 @@ func TestIsUserDatabaseType(t *testing.T) {
 	require.False(t, isUserDatabaseType("unknown"))
 }
 
-func newPublicationSession(ctrl *gomock.Controller) (context.Context, *Session) {
-	ses := newSes(ctrl)
+func newPublicationSession(t *testing.T) (context.Context, *Session) {
+	ses := newAuthSession(t)
 	pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
 	pu.SV.SetDefaultValues()
 	setPu("", pu)
@@ -364,7 +364,7 @@ func Test_doAlterPublication(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		bh := mock_frontend.NewMockBackgroundExec(ctrl)
@@ -416,7 +416,7 @@ func Test_doAlterPublication2(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		bh := mock_frontend.NewMockBackgroundExec(ctrl)
@@ -556,7 +556,6 @@ func TestDoAlterPublicationDataBranchIdentity(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
 			tenant := &TenantInfo{
 				Tenant:        sysAccountName,
 				User:          rootName,
@@ -571,8 +570,7 @@ func TestDoAlterPublicationDataBranchIdentity(t *testing.T) {
 				tenant.DefaultRole = accountAdminRoleName
 				tenant.DefaultRoleID = accountAdminRoleID
 			}
-			ses := newSes(ctrl)
-			defer ses.Close()
+			ses := newAuthSession(t)
 			ses.tenant = tenant
 
 			pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
@@ -818,7 +816,7 @@ func Test_doShowSubscriptions(t *testing.T) {
 			UserID:        rootID,
 			DefaultRoleID: moAdminRoleID,
 		}
-		ses := newSes(ctrl)
+		ses := newAuthSession(t)
 		ses.tenant = tenant
 		// ss
 		stmts, err := mysql.Parse(ctx, "show subscriptions all", 1)
@@ -1096,7 +1094,7 @@ func Test_doDropCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 1)()
@@ -1110,7 +1108,7 @@ func Test_doDropCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 0)()
@@ -1124,7 +1122,7 @@ func Test_doDropCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 0)()
@@ -1140,7 +1138,7 @@ func Test_doResumeCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 1)()
@@ -1154,7 +1152,7 @@ func Test_doResumeCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 0)()
@@ -1170,7 +1168,7 @@ func Test_doPauseCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 1)()
@@ -1184,7 +1182,7 @@ func Test_doPauseCcprSubscription(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		defer stubSubscriptionCount(ctrl, 0)()
@@ -1286,7 +1284,7 @@ func Test_doShowCcprSubscriptions(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		// Mock ccpr subscriptions result
@@ -1336,7 +1334,7 @@ func Test_doShowPublicationCoverage(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		mockedCheckColResults := func(ctrl *gomock.Controller) []interface{} {
@@ -1577,7 +1575,7 @@ func Test_doCreateSubscription_NotAdmin(t *testing.T) {
 			UserID:        1,
 			DefaultRoleID: 1,
 		}
-		ses := newSes(ctrl)
+		ses := newAuthSession(t)
 		ses.tenant = tenant
 
 		pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
@@ -1605,7 +1603,7 @@ func Test_doCreateSubscription_InvalidUri(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		bh := mock_frontend.NewMockBackgroundExec(ctrl)
@@ -1637,7 +1635,7 @@ func Test_doCreateSubscription_TableLevelMissingDbName(t *testing.T) {
 			UserID:        rootID,
 			DefaultRoleID: moAdminRoleID,
 		}
-		ses := newSes(ctrl)
+		ses := newAuthSession(t)
 		ses.tenant = tenant
 		ses.SetDatabaseName("") // No current database
 
@@ -1687,7 +1685,7 @@ func Test_doCreateSubscription_TableLevelMissingTableName(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		mockedDataKeyResult := func(ctrl *gomock.Controller) []interface{} {
@@ -1729,7 +1727,7 @@ func Test_doCreateSubscription_NoDataKey(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ctx, ses := newPublicationSession(ctrl)
+		ctx, ses := newPublicationSession(t)
 		defer ses.Close()
 
 		mockedEmptyResult := func(ctrl *gomock.Controller) []interface{} {
@@ -2128,7 +2126,7 @@ func Test_getSubscriptionMeta_ErrorPropagation(t *testing.T) {
 	mockTxn := mock_frontend.NewMockTxnOperator(ctrl)
 	mockBh := mock_frontend.NewMockBackgroundExec(ctrl)
 
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 
 	// Override StorageEngine after newSes (which sets its own pu with nil engine)
 	pu := getPu(ses.GetService())

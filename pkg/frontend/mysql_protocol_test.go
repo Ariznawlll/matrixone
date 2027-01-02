@@ -57,7 +57,6 @@ import (
 	planPb "github.com/matrixorigin/matrixone/pkg/pb/plan"
 	"github.com/matrixorigin/matrixone/pkg/pb/timestamp"
 	"github.com/matrixorigin/matrixone/pkg/pb/txn"
-	"github.com/matrixorigin/matrixone/pkg/perfcounter"
 	"github.com/matrixorigin/matrixone/pkg/sql/colexec"
 	"github.com/matrixorigin/matrixone/pkg/sql/colexec/aggexec"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers"
@@ -1972,8 +1971,7 @@ func TestStatementClosePreservesExecutionWarnings(t *testing.T) {
 }
 
 func TestSelectResultTerminatorWarningCount(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	proc := testutil.NewProcess(t)
 	defer proc.Free()
 	for _, total := range []uint64{0, 0x102, 65536} {
@@ -1985,8 +1983,7 @@ func TestSelectResultTerminatorWarningCount(t *testing.T) {
 }
 
 func TestGroupConcatOrderByWireWarningCount(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	proc := testutil.NewProcess(t)
 	defer proc.Free()
 	ctx := plan.NewMockOptimizer(true).CurrentContext()
@@ -3067,16 +3064,12 @@ var _ MysqlRrWr = &testMysqlWriter{}
 
 // testMysqlWriter works for the background transaction that does not use the network protocol.
 type testMysqlWriter struct {
+	MysqlRrWr
 	username              string
 	database              string
 	ioses                 *Conn
 	mod                   int
 	makeColumnDefDataFunc func(context.Context, []*planPb.ColDef) ([][]byte, error)
-}
-
-func (fp *testMysqlWriter) WriteResultSetRow2(mrs *MysqlResultSet, colSlices *ColumnSlices, count uint64) error {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (fp *testMysqlWriter) FreeLoadLocal() {
@@ -3100,91 +3093,11 @@ func (fp *testMysqlWriter) GetBool(PropertyID) bool {
 	return false
 }
 
-func (fp *testMysqlWriter) Write(ctx *ExecCtx, crs *perfcounter.CounterSet, batch *batch.Batch) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteHandshake() error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteOK(affectedRows, lastInsertId uint64, status, warnings uint16, message string) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteOKtWithEOF(affectedRows, lastInsertId uint64, status, warnings uint16, message string) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteEOF(warnings, status uint16) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteEOFIF(warnings uint16, status uint16) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteEOFIFAndNoFlush(warnings uint16, status uint16) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteEOFOrOK(warnings uint16, status uint16) error {
-	//TODO implement me
-	panic("implement me")
-}
-
 func (fp *testMysqlWriter) WriteERR(errorCode uint16, sqlState, errorMessage string) error {
 	if fp.mod == 1 {
 		return moerr.NewInternalErrorNoCtx("writeErr returns err")
 	}
 	return nil
-}
-
-func (fp *testMysqlWriter) WriteLengthEncodedNumber(u uint64) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteColumnDef(ctx context.Context, column Column, i int) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteColumnDefBytes(payload []byte) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteRow() error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteTextRow() error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteBinaryRow() error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WriteResponse(ctx context.Context, response *Response) error {
-	//TODO implement me
-	panic("implement me")
-}
-
-func (fp *testMysqlWriter) WritePrepareResponse(ctx context.Context, stmt *PrepareStmt) error {
-	//TODO implement me
-	panic("implement me")
 }
 
 func (fp *testMysqlWriter) Read() ([]byte, error) {
@@ -4913,8 +4826,7 @@ func TestGroupConcatReturningWarningCount(t *testing.T) {
 	for _, cmd := range []CommandType{COM_QUERY, COM_STMT_EXECUTE} {
 		for _, cap := range []uint32{CLIENT_PROTOCOL_41, CLIENT_PROTOCOL_41 | CLIENT_DEPRECATE_EOF} {
 			t.Run(fmt.Sprintf("%d-%d", cmd, cap), func(t *testing.T) {
-				ses := newSes(gomock.NewController(t))
-				defer ses.Close()
+				ses := newAuthSession(t)
 				ses.SetCmd(cmd)
 				ses.txnHandler = &TxnHandler{}
 				ses.SetMysqlResultSet(&MysqlResultSet{})
@@ -4963,8 +4875,7 @@ func TestGroupConcatReturningWarningCount(t *testing.T) {
 }
 
 func TestReturningAndValuesWarningPackets(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	wire := &prepareResponseCaptureConn{}
 	ioSession, err := NewIOSession(wire, getPu(""), "")
 	require.NoError(t, err)

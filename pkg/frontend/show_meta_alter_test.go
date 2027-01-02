@@ -18,7 +18,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/require"
 
@@ -29,7 +28,7 @@ import (
 
 func TestShowMetaAlterConcreteHost(t *testing.T) {
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
-	ses := newSes(gomock.NewController(t))
+	ses := newAuthSession(t)
 	t.Cleanup(ses.Close)
 	const (
 		name  = `u\name`
@@ -101,7 +100,7 @@ func TestShowMetaUserCatalogName(t *testing.T) {
 
 func TestShowMetaAlterAuthOptions(t *testing.T) {
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
-	ses := newSes(gomock.NewController(t))
+	ses := newAuthSession(t)
 	t.Cleanup(ses.Close)
 	lookup, err := getSqlForPasswordOfUser(ctx, "u1")
 	require.NoError(t, err)

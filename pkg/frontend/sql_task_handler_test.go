@@ -472,11 +472,8 @@ func TestExecInFrontendSQLTaskStatements(t *testing.T) {
 }
 
 func TestSQLTaskStatementsRequireAdminPrivilege(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	mockAuthorizationUser(t, ses)
 	ctx := context.Background()
 	stmts := []tree.Statement{
@@ -602,7 +599,7 @@ func TestManualSQLTaskDrainDoesNotWaitForPostCommitVisibility(t *testing.T) {
 
 func newSQLTaskHandlerTestSession(t *testing.T, ctrl *gomock.Controller) (*Session, taskservice.TaskService, taskservice.TaskStorage) {
 	t.Helper()
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	require.NoError(t, ses.SetSessionSysVar(context.Background(), "save_query_result", int8(0)))
 	ses.SetDatabaseName("testdb")
 

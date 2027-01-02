@@ -33,7 +33,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/smartystreets/goconvey/convey"
 	"github.com/stretchr/testify/assert"
@@ -1440,11 +1439,8 @@ func (w *errCaptureMysqlWriter) WriteERR(code uint16, state, msg string) error {
 }
 
 func TestConn_CheckAllowedPacketSize(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	writer := &errCaptureMysqlWriter{
 		testMysqlWriter: &testMysqlWriter{mod: 1},

@@ -410,7 +410,7 @@ func TestCanceledResetAdmissionDoesNotTouchSession(t *testing.T) {
 
 func TestRoutineCloseCancelsResetRollback(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	oldSession := newTestSession(t, ctrl)
+	oldSession := newTestSession(t)
 	oldSession.GetTxnHandler().Close()
 
 	eng := mock_frontend.NewMockEngine(ctrl)
@@ -482,7 +482,7 @@ func TestMigrateConnectionFromRejectsClosedRoutineBeforeReadingSession(t *testin
 
 func TestRoutineCleanupCancelsRequestBeforeRollback(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.GetTxnHandler().Close()
 	eng := mock_frontend.NewMockEngine(ctrl)
 	eng.EXPECT().Hints().Return(engine.Hints{CommitOrRollbackTimeout: time.Second}).AnyTimes()
@@ -516,9 +516,7 @@ func TestRoutineCleanupCancelsRequestBeforeRollback(t *testing.T) {
 }
 
 func TestMigrateConnectionFromPreservesLastAffectedRows(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.SetLastAffectedRows(7)
 	rt := &Routine{mc: newMigrateController()}
 	rt.setSession(ses)
@@ -529,8 +527,7 @@ func TestMigrateConnectionFromPreservesLastAffectedRows(t *testing.T) {
 }
 
 func TestClientResetRefreshesTransportPacketLimit(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	old := newTestSession(t, ctrl)
+	old := newTestSession(t)
 	protocol := old.GetResponser().MysqlRrWr().(*MysqlProtocolImpl)
 	rm, err := NewRoutineManager(t.Context(), "")
 	require.NoError(t, err)
@@ -579,8 +576,7 @@ func TestClientResetRefreshesTransportPacketLimit(t *testing.T) {
 }
 
 func TestRoutineResetSessionKeepsReplacementRegistered(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	oldSession := newTestSession(t, ctrl)
+	oldSession := newTestSession(t)
 	oldSession.SetLastFoundRows(7)
 	require.NoError(t, oldSession.SetSessionSysVar(t.Context(), "time_zone", "+05:30"))
 	timeZone := oldSession.GetTimeZone()
@@ -627,7 +623,7 @@ func TestRoutineResetSessionKeepsReplacementRegistered(t *testing.T) {
 
 func TestRoutineResetSessionFailureRestoresProtocolState(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	oldSession := newTestSession(t, ctrl)
+	oldSession := newTestSession(t)
 	rm, err := NewRoutineManager(context.Background(), "")
 	require.NoError(t, err)
 	rm.sessionManager = queryservice.NewSessionManager()
@@ -681,8 +677,7 @@ func TestRoutineResetSessionRejectsLifecycleConflict(t *testing.T) {
 }
 
 func TestRoutineManagerClosedRemovesResetReplacement(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	oldSession := newTestSession(t, ctrl)
+	oldSession := newTestSession(t)
 	rm, err := NewRoutineManager(context.Background(), "")
 	require.NoError(t, err)
 	rm.sessionManager = queryservice.NewSessionManager()
@@ -713,7 +708,7 @@ func TestRoutineManagerClosedRemovesResetReplacement(t *testing.T) {
 		return routine.mc.closed
 	}, time.Second, time.Millisecond)
 
-	newSession := newTestSession(t, ctrl)
+	newSession := newTestSession(t)
 	newSession.uuid = oldSession.uuid
 	newSession.setRoutineManager(rm)
 	newSession.setRoutine(routine)
@@ -941,8 +936,7 @@ func Test_ConnectionCount(t *testing.T) {
 }
 
 func TestMigrateConnectionFromRejectsForeignConns(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	rt := &Routine{mc: newMigrateController()}
 	rt.setSession(ses)
 
@@ -1214,15 +1208,7 @@ func TestMySQLWireSessionInitializationStatus(t *testing.T) {
 		specialUsers.Unlock()
 	})
 
-	previousServerVars, hadServerVars := serverVarsMap.Load("")
-	serverVarsMap.Store("", &ServerLevelVariables{})
-	t.Cleanup(func() {
-		if hadServerVars {
-			serverVarsMap.Store("", previousServerVars)
-		} else {
-			serverVarsMap.Delete("")
-		}
-	})
+	isolateTestServerVars(t)
 
 	GSysVarsMgr.Lock()
 	previousGlobalVars, hadGlobalVars := GSysVarsMgr.accountsGlobalSysVarsMap[sysAccountID]
@@ -1438,8 +1424,7 @@ func TestSessionResetWaitCancellation(t *testing.T) {
 }
 
 func TestUseAccountPreventsMigration(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	rt := &Routine{mc: newMigrateController()}
 	rt.setSession(ses)
 	ses.executionAccount.Store(&executionAccount{id: 42, name: "ua"})

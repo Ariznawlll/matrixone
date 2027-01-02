@@ -66,8 +66,7 @@ func TestSequenceDDLTransactionOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ctx := defines.AttachAccountId(t.Context(), sysAccountID)
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 			eng := mock_frontend.NewMockEngine(ctrl)
 			eng.EXPECT().Hints().Return(engine.Hints{CommitOrRollbackTimeout: time.Second}).AnyTimes()
 			op := newTestTxnOp()

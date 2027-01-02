@@ -20,7 +20,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
@@ -238,9 +237,7 @@ func TestWriteExplainResultTreeAndTraditional(t *testing.T) {
 	}
 
 	t.Run("FORMAT=TREE writes single EXPLAIN column and one row", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 
 		stmt := tree.NewExplainStmt(&tree.Select{}, "tree")
 		stmt.Options = []tree.OptionElem{{Name: tree.FormatOption, Value: "tree"}}
@@ -267,9 +264,7 @@ func TestWriteExplainResultTreeAndTraditional(t *testing.T) {
 	})
 
 	t.Run("FORMAT=TRADITIONAL writes 12 MySQL columns with NULL preservation", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 
 		stmt := tree.NewExplainStmt(&tree.Select{}, "traditional")
 		stmt.Options = []tree.OptionElem{{Name: tree.FormatOption, Value: "traditional"}}
@@ -329,9 +324,7 @@ func TestWriteExplainResultTreeAndTraditional(t *testing.T) {
 	})
 
 	t.Run("default TEXT EXPLAIN keeps TP QUERY PLAN column", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 
 		stmt := tree.NewExplainStmt(&tree.Select{}, "text")
 		err := writeExplainResult(
@@ -526,9 +519,7 @@ func TestSendPrepareResponseAndBinaryRowsForExplainTreeAndTraditional(t *testing
 	})
 
 	t.Run("respPrebuildResultRow selects COM_STMT_EXECUTE for binary execute", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 		w := &captureResponseWriter{testMysqlWriter: &testMysqlWriter{}}
 		resper := NewMysqlResp(w)
 		execCtx := &ExecCtx{
@@ -567,9 +558,7 @@ func TestSendPrepareResponseAndBinaryRowsForExplainTreeAndTraditional(t *testing
 	})
 
 	t.Run("executeResultRowStmt rejects malformed EXPLAIN ANALYZE/PHYPLAN options before running", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		ses := newTestSession(t, ctrl)
+		ses := newTestSession(t)
 
 		badAnalyze := tree.NewExplainAnalyze(&tree.Select{}, "tree")
 		badAnalyze.Options = []tree.OptionElem{

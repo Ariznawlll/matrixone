@@ -19,7 +19,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
@@ -52,8 +51,7 @@ func (r *cursorProtocolRecorder) WriteEOFOrOK(_ uint16, status uint16) error {
 }
 
 func TestReadOnlyCursorFetchWindows(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	var events []string
 	rec := &cursorProtocolRecorder{}
 	rec.events = &events
@@ -111,8 +109,7 @@ func TestReadOnlyCursorFetchWindows(t *testing.T) {
 }
 
 func TestReadOnlyCursorFetchAfterShowTableStatus(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	wire := &prepareResponseCaptureConn{}
 	conn, err := NewIOSession(wire, getPu(""), "")
 	require.NoError(t, err)
@@ -170,8 +167,7 @@ func TestReadOnlyCursorFetchAfterShowTableStatus(t *testing.T) {
 }
 
 func TestReadOnlyCursorReusesConsumedBatchBudget(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	rec := &cursorProtocolRecorder{}
 	original := ses.ReplaceResponser(NewMysqlResp(rec))
 	defer ses.ReplaceResponser(original)
@@ -205,8 +201,7 @@ func TestReadOnlyCursorReusesConsumedBatchBudget(t *testing.T) {
 }
 
 func TestReadOnlyCursorBudgetAndCleanup(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	rec := &cursorProtocolRecorder{}
 	original := ses.ReplaceResponser(NewMysqlResp(rec))
 	defer ses.ReplaceResponser(original)
@@ -245,8 +240,7 @@ func TestReadOnlyCursorBudgetAndCleanup(t *testing.T) {
 }
 
 func TestReadOnlyCursorExecuteFailure(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	rec := &cursorProtocolRecorder{endErr: errors.New("opening terminator failed")}
 	resp := NewMysqlResp(rec)
 	original := ses.ReplaceResponser(resp)
@@ -280,8 +274,7 @@ func TestReadOnlyCursorExecuteFailure(t *testing.T) {
 }
 
 func TestReadOnlyCursorMigrationAfterFetch(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	rec := &cursorProtocolRecorder{}
 	resp := NewMysqlResp(rec)
 	original := ses.ReplaceResponser(resp)

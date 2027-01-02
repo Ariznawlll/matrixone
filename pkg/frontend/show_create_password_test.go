@@ -43,7 +43,7 @@ func TestShowMetaPasswordPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 			ctrl := gomock.NewController(t)
-			ses := newSes(ctrl)
+			ses := newAuthSession(t)
 			t.Cleanup(ses.Close)
 			initTestSessionSysVars(ses)
 			ses.gSysVars.Set(ValidatePasswordVar, int8(1))

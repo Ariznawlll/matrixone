@@ -17,7 +17,6 @@ package frontend
 import (
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
 	"github.com/matrixorigin/matrixone/pkg/config"
 	"github.com/matrixorigin/matrixone/pkg/pb/query"
@@ -26,7 +25,7 @@ import (
 )
 
 func TestMultiStatementOptionAdmission(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
+	ses := newTestSession(t)
 	t.Cleanup(ses.Close)
 	proto := ses.GetResponser().MysqlRrWr()
 	const base = CLIENT_PROTOCOL_41 | CLIENT_MULTI_RESULTS
@@ -59,7 +58,7 @@ func TestMultiStatementOptionOnMigrationAndCacheReset(t *testing.T) {
 		{"login option disabled", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ses := newTestSession(t, gomock.NewController(t))
+			ses := newTestSession(t)
 			var routine *Routine
 			t.Cleanup(func() {
 				if routine == nil {

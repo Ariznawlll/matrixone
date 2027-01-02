@@ -20,14 +20,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGlobalSysVarsRefreshDoesNotOverwriteConcurrentSet(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	accountID := ses.GetTenantInfo().GetTenantID()
 
 	globalVars := &SystemVariables{
@@ -128,8 +126,7 @@ func TestGlobalSysVarsRefreshDoesNotAdvanceMutationGeneration(t *testing.T) {
 }
 
 func TestLoginKeepsCatalogSnapshotWhenPublicationIsSkipped(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	id := ses.GetTenantInfo().GetTenantID()
 	account := &SystemVariables{mp: map[string]any{"autocommit": int8(0), "time_zone": "SYSTEM"}}
 	mgr := &GlobalSysVarsMgr{accountsGlobalSysVarsMap: map[uint32]*SystemVariables{id: account}}
@@ -156,8 +153,7 @@ func TestLoginReadsCommittedAccountDefaults(t *testing.T) {
 		accountsGlobalSysVarsMap: make(map[uint32]*SystemVariables),
 	})
 	t.Cleanup(stubs.Reset)
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	eng := &protectedPolicyTargetEngine{}
 	eng.frontier.PhysicalTime = 120
 	pu := getPu(ses.GetService())

@@ -19,7 +19,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prashantv/gostub"
 	"github.com/stretchr/testify/require"
 
@@ -40,14 +39,12 @@ func TestAlterAccountRejectsOutOfRangeAccountIDBeforeMutation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
 			bh := &backgroundExecTest{}
 			bh.init()
 			stub := gostub.StubFunc(&NewBackgroundExec, bh)
 			defer stub.Reset()
 
-			ses := newSes(ctrl)
+			ses := newAuthSession(t)
 			pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
 			pu.SV.SetDefaultValues()
 			pu.SV.KillRountinesInterval = 0

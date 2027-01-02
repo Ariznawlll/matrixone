@@ -393,11 +393,8 @@ func Test_getPatternTuples(t *testing.T) {
 }
 
 func Test_handleCreateCdc(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	ses.GetTxnCompileCtx().execCtx = &ExecCtx{
 		reqCtx: context.Background(),
@@ -478,11 +475,8 @@ func Test_handleCreateCdc(t *testing.T) {
 }
 
 func Test_doCreateCdc_invalidStartTs(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	pu := config.ParameterUnit{}
 	pu.TaskService = &testTaskService{}
@@ -1235,8 +1229,7 @@ func TestCDCControlStatements(t *testing.T) {
 		{"restart", &tree.RestartCDC{TaskName: "task1"}, false, task.TaskStatus_RestartRequested, cdc.CDCState_Restarting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ses := newTestSession(t, gomock.NewController(t))
-			defer ses.Close()
+			ses := newTestSession(t)
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer db.Close()
@@ -1538,8 +1531,7 @@ func Test_handleShowCdc(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	show := &tree.ShowCDC{
 		Option: &tree.AllOrNotCDC{All: true},
@@ -2476,11 +2468,7 @@ func Test_execFrontend(t *testing.T) {
 	pu := config.ParameterUnit{}
 	setPu("", &pu)
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	ses.GetTxnCompileCtx().execCtx = &ExecCtx{
 		reqCtx: context.Background(),

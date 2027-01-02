@@ -589,10 +589,8 @@ func TestGetSimpleExprValue(t *testing.T) {
 			{"set @@x=-null", false, nil},
 			{"set @@x=-x", true, nil},
 		}
-		ctrl := gomock.NewController(t)
-		ses := newTestSession(t, ctrl)
-		//ses := NewSession(&FakeProtocol{}, testutil.NewProc().Mp(), config.NewParameterUnit(nil, mock_frontend.NewMockEngine(ctrl), mock_frontend.NewMockTxnClient(ctrl), nil), GSysVariables, false, nil, nil)
-		ec := newTestExecCtx(ctx, ctrl)
+		ses := newTestSession(t)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.proc = testutil.NewProc(t)
 		ec.ses = ses
 		ses.txnCompileCtx.execCtx = ec
@@ -629,10 +627,8 @@ func TestGetSimpleExprValue(t *testing.T) {
 			{"set @@x=-1.0", false, fmt.Sprintf("%v", dec2.Format(1))},
 			{"set @@x=-1.2345670", false, fmt.Sprintf("%v", dec3.Format(7))},
 		}
-		ctrl := gomock.NewController(t)
-		ses := newTestSession(t, ctrl)
-		//ses := NewSession(&FakeProtocol{}, testutil.NewProc().Mp(), config.NewParameterUnit(nil, mock_frontend.NewMockEngine(ctrl), mock_frontend.NewMockTxnClient(ctrl), nil), GSysVariables, false, nil, nil)
-		ec := newTestExecCtx(ctx, ctrl)
+		ses := newTestSession(t)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.proc = testutil.NewProc(t)
 		ec.ses = ses
 		ses.txnCompileCtx.execCtx = ec
@@ -836,7 +832,7 @@ func TestGetExprValue(t *testing.T) {
 		setPu("", pu)
 		ses := NewSession(ctx, "", &testMysqlWriter{}, testutil.NewProc(t).Mp())
 		ses.SetDatabaseName("db")
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.proc = testutil.NewProc(t)
 		ec.ses = ses
 		ses.txnCompileCtx.execCtx = ec
@@ -995,7 +991,7 @@ func TestGetExprValue(t *testing.T) {
 		pu := config.NewParameterUnit(sv, eng, txnClient, nil)
 		setPu("", pu)
 		ses := NewSession(ctx, "", &testMysqlWriter{}, testutil.NewProc(t).Mp())
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.reqCtx = ctx
 		ses.txnCompileCtx.execCtx = ec
 		for _, kase := range kases {
@@ -2069,8 +2065,7 @@ func Test_BuildTableDefFromMoColumns(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
-		ses := newTestSession(t, ctrl)
-		defer ses.Close()
+		ses := newTestSession(t)
 
 		bh := &backgroundExecTest{}
 		bh.init()

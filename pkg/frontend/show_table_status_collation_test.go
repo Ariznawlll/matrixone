@@ -210,7 +210,7 @@ func TestHandleShowTableStatusPopulatesDeclaredCollation(t *testing.T) {
 			}}
 			proto.SetSession(ses)
 
-			ec := newTestExecCtx(ctx, ctrl)
+			ec := &ExecCtx{reqCtx: ctx}
 			require.NoError(t, handleShowTableStatus(ses, ec, &tree.ShowTableStatus{DbName: "testdb"}))
 			require.Equal(t, uint64(1), ses.GetMysqlResultSet().GetRowCount())
 			row, err := ses.GetMysqlResultSet().GetRow(ctx, 0)
@@ -221,9 +221,7 @@ func TestHandleShowTableStatusPopulatesDeclaredCollation(t *testing.T) {
 }
 
 func TestWriteExplainResultSetsStableJSONMetadata(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ctx := context.Background()
 	query := &planpb.Query{
 		StmtType: planpb.Query_SELECT,
@@ -260,9 +258,7 @@ func TestWriteExplainResultSetsStableJSONMetadata(t *testing.T) {
 }
 
 func TestWriteExplainJSONMalformedLiteralHasNoResult(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	query := &planpb.Query{
 		StmtType: planpb.Query_SELECT,
 		Nodes: []*planpb.Node{{

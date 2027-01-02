@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/common/moerr"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect/mysql"
 	"github.com/matrixorigin/matrixone/pkg/vm/process"
@@ -29,8 +28,7 @@ import (
 )
 
 func TestQueryInterruptionPacket(t *testing.T) {
-	ses := newSes(gomock.NewController(t))
-	defer ses.Close()
+	ses := newAuthSession(t)
 	wire := &prepareResponseCaptureConn{}
 	conn, err := NewIOSession(wire, getPu(""), "")
 	require.NoError(t, err)

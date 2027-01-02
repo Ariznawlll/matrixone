@@ -156,7 +156,7 @@ func TestTxnHandler_NewTxn(t *testing.T) {
 		convey.So(err, convey.ShouldBeNil)
 		setPu("", pu)
 		catalog2.SetupDefines("")
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.reqCtx = ctx
 		ec.ses = &Session{}
 		txn := InitTxnHandler("", eng, ctx, nil)
@@ -221,7 +221,7 @@ func TestTxnHandler_CommitTxn(t *testing.T) {
 		pu, err := getParameterUnit("test/system_vars_config.toml", eng, txnClient)
 		convey.So(err, convey.ShouldBeNil)
 		setPu("", pu)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.reqCtx = ctx
 		ec.ses = &Session{}
 		catalog2.SetupDefines("")
@@ -283,7 +283,7 @@ func TestTxnHandler_RollbackTxn(t *testing.T) {
 
 		txn := InitTxnHandler("", eng, ctx, nil)
 		setPu("", pu)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.reqCtx = ctx
 		ec.ses = &Session{}
 		catalog2.SetupDefines("")
@@ -342,7 +342,7 @@ func TestSession_TxnBegin(t *testing.T) {
 		defer ctrl.Finish()
 
 		ses := genSession(ctrl)
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		ec.ses = ses
 		err := ses.GetTxnHandler().Create(ec)
 		convey.So(err, convey.ShouldBeNil)
@@ -519,10 +519,8 @@ func TestSession_ResolveTempIndexTable(t *testing.T) {
 }
 
 func TestSessionSetTimeZone(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newSes(ctrl)
+	ses := newAuthSession(t)
 	ctx := context.Background()
 
 	// Test offset timezones
@@ -862,20 +860,15 @@ func TestSession_Migrate(t *testing.T) {
 }
 
 func Test_connectionid(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	s := newSes(ctrl)
+	s := newAuthSession(t)
 	s.SetConnectionID(10)
 	x := s.GetConnectionID()
 	assert.Equal(t, uint32(10), x)
 }
 
 func TestCheckPasswordExpired(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -943,11 +936,8 @@ func TestCheckPasswordExpired(t *testing.T) {
 }
 
 func Test_CheckLockTimeExpired(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -988,11 +978,8 @@ func Test_CheckLockTimeExpired(t *testing.T) {
 }
 
 func Test_OperatorLock(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	bh := &backgroundExecTest{}
 	bh.init()
@@ -1036,10 +1023,7 @@ func Test_OperatorLock(t *testing.T) {
 }
 
 func TestReserveConnAndClose(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	rm, _ := NewRoutineManager(context.Background(), "")
 	ses.rm = rm
 	rm = ses.getRoutineManager()
@@ -1237,7 +1221,7 @@ func installTempTableSQLExecutor(t *testing.T, ses *Session, sqlExec *tempTableS
 }
 
 func TestSessionCloseJoinsTempTableCleanup(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
+	ses := newTestSession(t)
 	ses.AddTempTable("db1", "temp1", "__mo_tmp_test_db1_temp1")
 	ses.GetTxnHandler().txnCtxCancel()
 
@@ -1314,7 +1298,7 @@ func TestResetTempTableCleanupKeepsOldOwnerUntilSuccess(t *testing.T) {
 		{name: "caller cancellation", cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ses := newTestSession(t, gomock.NewController(t))
+			ses := newTestSession(t)
 			const db, alias, realName = "Case.Db", "Temp1", "__mo_tmp_test_Case.Db_Temp1"
 			ses.AddTempTable(db, alias, realName)
 			minCommit := timestamp.Timestamp{PhysicalTime: 42}
@@ -1404,7 +1388,7 @@ func TestResetTempTableCleanupCollidingNames(t *testing.T) {
 		{name: "success"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ses := newTestSession(t, gomock.NewController(t))
+			ses := newTestSession(t)
 			name := defines.GenTempTableName(ses.uuid, "a_b", "c")
 			require.Equal(t, name, defines.GenTempTableName(ses.uuid, "a", "b_c"))
 			addA := func() { ses.AddTempTable("a_b", "c", name) }
@@ -1474,7 +1458,7 @@ func TestResetTempTableCleanupCollidingNames(t *testing.T) {
 }
 
 func TestTempTableCleanupPreservesReplacement(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
+	ses := newTestSession(t)
 	ses.AddTempTable("db", "alias", "original")
 	sqlExec := &tempTableSQLExecutor{exec: func(context.Context, string, executor.Options) (executor.Result, error) {
 		ses.AddTempTable("db", "alias", "replacement")

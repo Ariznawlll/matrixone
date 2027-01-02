@@ -20,7 +20,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/matrixorigin/matrixone/pkg/catalog"
@@ -109,9 +108,7 @@ func TestBuildPlanWithPrepareModeReusesJSONMergeWarningLifecycle(t *testing.T) {
 
 func TestJSONMergeWarningProductionEntrySurvivesCompileRetry(t *testing.T) {
 	ctx := defines.AttachAccountId(context.Background(), catalog.System_Account)
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	stmt, err := parsers.ParseOne(ctx, dialect.MYSQL,
 		"select json_merge('[1]', '[2]')", 1)
@@ -119,7 +116,7 @@ func TestJSONMergeWarningProductionEntrySurvivesCompileRetry(t *testing.T) {
 	defer stmt.Free()
 
 	input := &UserInput{sql: "select json_merge('[1]', '[2]')"}
-	execCtx := newTestExecCtx(ctx, ctrl)
+	execCtx := &ExecCtx{reqCtx: ctx}
 	execCtx.ses = ses
 	execCtx.proc = ses.GetProc()
 	execCtx.input = input
@@ -188,15 +185,13 @@ func TestBeginJSONMergeWarningStatementRecognizesAllPrepareAndExecuteForms(t *te
 
 func TestRebuildPreparePlanSuppressesJSONMergeWarningAndRestoresContext(t *testing.T) {
 	ctx := defines.AttachAccountId(context.Background(), catalog.System_Account)
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
 	stmt, err := parsers.ParseOne(ctx, dialect.MYSQL, "select json_merge('[1]', '[2]')", 1)
 	require.NoError(t, err)
 	defer stmt.Free()
 
-	execCtx := newTestExecCtx(ctx, ctrl)
+	execCtx := &ExecCtx{reqCtx: ctx}
 	execCtx.ses = ses
 	execCtx.proc = ses.GetProc()
 	origCtx := plan.WithJSONMergeWarningContext(ctx, ses, plan.JSONMergeWarningUser)
@@ -404,11 +399,9 @@ func TestSendPrepareResponseEmitsSessionWarningCount(t *testing.T) {
 
 func TestResetDiagnosticsForStatementIsolatesMultiStatementAndBackSessionWarnings(t *testing.T) {
 	ctx := defines.AttachAccountId(context.Background(), catalog.System_Account)
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 
-	execCtx := newTestExecCtx(ctx, ctrl)
+	execCtx := &ExecCtx{reqCtx: ctx}
 	execCtx.ses = ses
 	execCtx.proc = ses.GetProc()
 	ses.GetTxnCompileCtx().SetExecCtx(execCtx)

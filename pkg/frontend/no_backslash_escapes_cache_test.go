@@ -18,7 +18,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/catalog"
 	"github.com/matrixorigin/matrixone/pkg/config"
 	"github.com/matrixorigin/matrixone/pkg/defines"
@@ -70,9 +69,7 @@ func TestPreparedPlanRebuildsWhenNoBackslashEscapesTogglesViaSQL(t *testing.T) {
 }
 
 func TestMigrationPrepareProofEnforcesNoBackslashEscapesMode(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{TenantID: 1, UserID: 2, DefaultRoleID: 3})
 
 	makePrepared := func(setFlag, nbe bool) *PrepareStmt {

@@ -17,7 +17,6 @@ package frontend
 import (
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/matrixorigin/matrixone/pkg/pb/plan"
 	"github.com/matrixorigin/matrixone/pkg/sql/parsers/tree"
 	"github.com/stretchr/testify/require"
@@ -27,9 +26,7 @@ import (
 // session settings before preparing, so the proof must differ when the replayed
 // mode differs from the frozen one. Other statements are unaffected.
 func TestMigrationPrepareProofBindsUpdateCountMode(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{TenantID: 1, UserID: 2, DefaultRoleID: 3})
 
 	proof := func(statement tree.Statement, count bool) []byte {

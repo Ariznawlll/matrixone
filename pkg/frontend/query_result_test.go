@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
 	"github.com/prashantv/gostub"
 	"github.com/smartystreets/goconvey/convey"
@@ -56,7 +55,7 @@ import (
 func newLocalETLFS(t *testing.T, fsName string) fileservice.FileService {
 	dir := t.TempDir()
 	fs, err := fileservice.NewLocalETLFS(fsName, dir)
-	assert.Nil(t, err)
+	require.NoError(t, err)
 	return fs
 }
 
@@ -155,8 +154,7 @@ func TestReadSavedLegacyEmptyQueryResult(t *testing.T) {
 
 func TestDumpLegacyEmptyResultChecksOriginalPlan(t *testing.T) {
 	ctx := statistic.ContextWithStatsInfo(t.Context(), &statistic.StatsInfo{})
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.proc.Base.SessionInfo.Account = sysAccountName
 	ses.proc.Base.SessionInfo.Role = moAdminRoleName
 	id := uuid.New()
@@ -247,33 +245,60 @@ func stubSeededRoleRuleCache(t *testing.T) {
 	t.Cleanup(func() { captureRoleRuleCache = previous })
 }
 
-func newTestSession(t *testing.T, ctrl *gomock.Controller) *Session {
-	stubSeededRoleRuleCache(t)
-	var err error
-	var testPool *mpool.MPool
-	//parameter
-	pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
-	_, err = toml.DecodeFile("test/system_vars_config.toml", pu.SV)
-	assert.Nil(t, err)
-	pu.SV.SetDefaultValues()
-	pu.SV.SaveQueryResult = "on"
-	testPool, err = mpool.NewMPool("testPool", pu.SV.GuestMmuLimitation, mpool.NoFixed)
-	if err != nil {
-		assert.Nil(t, err)
-	}
-	//file service
-	pu.FileService = newLocalETLFS(t, defines.SharedFileServiceName)
+// Swap the whole entry so even unset atomic values are restored. Nested
+// fixtures unwind in reverse order, after their sessions and connections.
+func isolateTestServerVars(t *testing.T) {
+	t.Helper()
+	previous, loaded := serverVarsMap.Swap("", &ServerLevelVariables{})
+	t.Cleanup(func() {
+		if loaded {
+			serverVarsMap.Store("", previous)
+		} else {
+			serverVarsMap.Delete("")
+		}
+	})
+}
+
+func newFixtureConn(t *testing.T, raw *testConn, pu *config.ParameterUnit) *Conn {
+	t.Helper()
+	isolateTestServerVars(t)
 	setPu("", pu)
 	setSessionAlloc("", NewLeakCheckAllocator())
-	//io session
 
-	ioses, err := NewIOSession(&testConn{}, pu, "")
-	assert.Nil(t, err)
-	proto := NewMysqlClientProtocol("", 0, ioses, 1024, pu.SV)
+	conn, err := NewIOSession(raw, pu, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	return conn
+}
+
+func newSessionFixture(t *testing.T, ctx context.Context, pu *config.ParameterUnit) *Session {
+	t.Helper()
+	conn := newFixtureConn(t, &testConn{}, pu)
+	proto := NewMysqlClientProtocol("", 0, conn, 1024, pu.SV)
+	ses := NewSession(ctx, "", proto, nil)
+	t.Cleanup(func() {
+		// Some tests exercise session teardown themselves.
+		if ses.GetMemPool() != nil {
+			ses.Close()
+		}
+	})
+	return ses
+}
+
+func newTestSession(t *testing.T) *Session {
+	t.Helper()
+	stubSeededRoleRuleCache(t)
+	pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
+	_, err := toml.DecodeFile("test/system_vars_config.toml", pu.SV)
+	require.NoError(t, err)
+	pu.SV.SetDefaultValues()
+	pu.SV.SaveQueryResult = "on"
+	fs := newLocalETLFS(t, defines.SharedFileServiceName)
+	t.Cleanup(func() { fs.Close(context.Background()) })
+	pu.FileService = fs
 
 	testutil.SetupAutoIncrService("")
-	//new session
-	ses := NewSession(context.TODO(), "", proto, testPool)
+	ses := newSessionFixture(t, context.TODO(), pu)
 	catalog.SetupDefines("")
 	tenant := &TenantInfo{
 		Tenant:        sysAccountName,
@@ -292,6 +317,46 @@ func newTestSession(t *testing.T, ctrl *gomock.Controller) *Session {
 	ses.mrs = &MysqlResultSet{}
 
 	return ses
+}
+
+func TestSessionFixtureCleanup(t *testing.T) {
+	previous := getServerLevelVars("")
+	var connAlloc *LeakCheckAllocator
+	t.Run("connection only", func(t *testing.T) {
+		pu := config.NewParameterUnit(&config.FrontendParameters{}, nil, nil, nil)
+		pu.SV.SetDefaultValues()
+		newFixtureConn(t, &testConn{}, pu)
+		connAlloc = getSessionAlloc("").(*LeakCheckAllocator)
+		require.False(t, connAlloc.CheckBalance())
+	})
+	if connAlloc != nil {
+		require.True(t, connAlloc.CheckBalance())
+		require.Same(t, previous, getServerLevelVars(""))
+	}
+
+	for _, tc := range []struct {
+		name       string
+		newSession func(*testing.T) *Session
+	}{
+		{"query", newTestSession}, {"auth", newAuthSession}, {"grant", newGrantSession},
+	} {
+		var ses *Session
+		var alloc *LeakCheckAllocator
+		t.Run(tc.name, func(t *testing.T) {
+			ses = tc.newSession(t)
+			alloc = getSessionAlloc("").(*LeakCheckAllocator)
+			require.False(t, alloc.CheckBalance())
+			require.NotSame(t, previous, getServerLevelVars(""))
+			require.NotNil(t, ses.GetMemPool())
+			require.NotNil(t, ses.proc)
+		})
+		if ses != nil {
+			require.Nil(t, ses.GetMemPool())
+			require.Nil(t, ses.proc)
+			require.True(t, alloc.CheckBalance())
+			require.Same(t, previous, getServerLevelVars(""))
+		}
+	}
 }
 
 func newBatch(ts []types.Type, rows int, proc *process.Process) *batch.Batch {
@@ -336,8 +401,7 @@ func TestBuildQueryResultMetaBatchCleansPartialBatchOnAppendFailure(t *testing.T
 }
 
 func TestQueryResultEligibilityBySource(t *testing.T) {
-	ses := newTestSession(t, gomock.NewController(t))
-	defer ses.Close()
+	ses := newTestSession(t)
 	require.NoError(t, ses.SetSessionSysVar(t.Context(), "save_query_result", int8(1)))
 	ses.ast = &tree.Select{}
 	ses.blockIdx = 1 // Eligibility only; configuration initialization is covered separately.
@@ -356,12 +420,10 @@ func TestQueryResultEligibilityBySource(t *testing.T) {
 func Test_saveQueryResultMeta(t *testing.T) {
 	ioutil.RunPipelineTest(
 		func() {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
 			var err error
 			var files []resultFileInfo
 			//prepare session
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			ses.proc.Base.SessionInfo.Account = sysAccountName
 			ses.proc.Base.SessionInfo.Role = moAdminRoleName
 			_ = ses.SetSessionSysVar(context.TODO(), "save_query_result", int8(1))
@@ -508,11 +570,8 @@ func Test_getFileSize(t *testing.T) {
 
 func Test_checkPrivilege(t *testing.T) {
 	convey.Convey("checkPrivilege error test", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
 
-		ses := newTestSession(t, ctrl)
-		defer ses.Close()
+		ses := newTestSession(t)
 
 		tenant := &TenantInfo{
 			Tenant:        sysAccountName,
@@ -536,10 +595,8 @@ func Test_checkPrivilege(t *testing.T) {
 func TestGetQueryResultMetaKeepsOriginCase(t *testing.T) {
 	ioutil.RunPipelineTest(
 		func() {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
 
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			_ = ses.SetSessionSysVar(context.TODO(), "save_query_result", int8(1))
 			defer ses.Close()
 
@@ -590,11 +647,8 @@ func TestGetQueryResultMetaKeepsOriginCase(t *testing.T) {
 func Test_openResultMeta_NotFound(t *testing.T) {
 	ioutil.RunPipelineTest(
 		func() {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
 
-			ses := newTestSession(t, ctrl)
-			defer ses.Close()
+			ses := newTestSession(t)
 
 			tenant := &TenantInfo{
 				Tenant:   sysAccountName,
@@ -626,10 +680,8 @@ func Test_openResultMeta_NotFound(t *testing.T) {
 func Test_getResultFiles_NotFound(t *testing.T) {
 	ioutil.RunPipelineTest(
 		func() {
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
 
-			ses := newTestSession(t, ctrl)
+			ses := newTestSession(t)
 			_ = ses.SetSessionSysVar(context.TODO(), "save_query_result", int8(1))
 			defer ses.Close()
 

@@ -18,7 +18,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/matrixorigin/matrixone/pkg/container/types"
@@ -31,8 +30,6 @@ import (
 )
 
 func TestStoredProcedureDecimalVariableEvaluation(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	scopes := []map[string]interface{}{{
 		"n1": nil,
@@ -49,8 +46,7 @@ func TestStoredProcedureDecimalVariableEvaluation(t *testing.T) {
 	ctx = context.WithValue(ctx, defines.VarScopeTypeKey{}, &typeScopes)
 	ctx = context.WithValue(ctx, defines.InSp{}, true)
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	execCtx := &ExecCtx{
 		reqCtx: ctx,
 		proc:   testutil.NewProcess(t),
@@ -80,12 +76,9 @@ func TestStoredProcedureDecimalVariableEvaluation(t *testing.T) {
 }
 
 func TestInterpreterCoercesDecimalDeclarationAndAssignment(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	ctx := context.Background()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	proc := testutil.NewProcess(t)
 	ses.GetTxnCompileCtx().execCtx = &ExecCtx{reqCtx: ctx, proc: proc, ses: ses}
 	proc.SetResolveVariableFunc(ses.GetTxnCompileCtx().ResolveVariable)
@@ -136,8 +129,6 @@ func TestInterpreterCoercesDecimalDeclarationAndAssignment(t *testing.T) {
 }
 
 func TestInterpreterCoercesDecimalParameters(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	decimalType := plan.Type{Id: int32(types.T_decimal64), Width: 10, Scale: 2}
 	callerValueScopes := []map[string]interface{}{{"outer_p": "10.00"}}
@@ -145,8 +136,7 @@ func TestInterpreterCoercesDecimalParameters(t *testing.T) {
 	ctx := context.WithValue(context.Background(), defines.VarScopeKey{}, &callerValueScopes)
 	ctx = context.WithValue(ctx, defines.VarScopeTypeKey{}, &callerTypeScopes)
 	ctx = context.WithValue(ctx, defines.InSp{}, true)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	proc := testutil.NewProcess(t)
 	ses.GetTxnCompileCtx().execCtx = &ExecCtx{reqCtx: ctx, proc: proc, ses: ses}
 	proc.SetResolveVariableFunc(ses.GetTxnCompileCtx().ResolveVariable)
@@ -199,12 +189,9 @@ func TestInterpreterCoercesDecimalParameters(t *testing.T) {
 }
 
 func TestInterpreterSetUserVariable(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	ctx := context.Background()
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.GetTxnCompileCtx().execCtx = &ExecCtx{
 		reqCtx: ctx,
 		proc:   testutil.NewProcess(t),
@@ -249,8 +236,7 @@ func TestInterpreterMultiAssignmentSet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			ses := newTestSession(t, gomock.NewController(t))
-			defer ses.Close()
+			ses := newTestSession(t)
 			proc := testutil.NewProcess(t)
 			compiler := ses.GetTxnCompileCtx()
 			compiler.execCtx = &ExecCtx{reqCtx: ctx, proc: proc, ses: ses}
@@ -292,12 +278,9 @@ func TestInterpreterMultiAssignmentSet(t *testing.T) {
 }
 
 func TestBackgroundPreparedStatementUsesClientRegistry(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
 	ctx := context.Background()
-	owner := newTestSession(t, ctrl)
-	defer owner.Close()
+	owner := newTestSession(t)
 	prepared := &PrepareStmt{Name: "inside_proc", Sql: "select 1"}
 	require.NoError(t, owner.SetPrepareStmt(ctx, prepared.Name, prepared))
 
@@ -324,8 +307,7 @@ func TestBackgroundPreparedStatementUsesClientRegistry(t *testing.T) {
 
 func TestProcedurePreparedTransactionAdmissionUsesSavedMode(t *testing.T) {
 	ctx := context.Background()
-	owner := newTestSession(t, gomock.NewController(t))
-	defer owner.Close()
+	owner := newTestSession(t)
 	require.NoError(t, owner.SetSessionSysVar(ctx, "sql_mode", ""))
 	back := &backSession{feSessionImpl: feSessionImpl{upstream: owner},
 		procedure: &procedureExecutionScope{sqlMode: "ANSI_QUOTES"}}
@@ -359,7 +341,7 @@ func TestInterpreterProcedureDoStrictResolution(t *testing.T) {
 	newInterpreter := func(t *testing.T, callerFoundRows, procFoundRows uint64) (*Session, *Interpreter) {
 		t.Helper()
 		ctx := t.Context()
-		ses := newTestSession(t, gomock.NewController(t))
+		ses := newTestSession(t)
 		t.Cleanup(func() { ses.Close() })
 		proc := testutil.NewProcess(t)
 		proc.SetFoundRows(callerFoundRows)

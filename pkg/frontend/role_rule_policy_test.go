@@ -59,8 +59,7 @@ func TestExecRequestRoleRuleCatalogFailureAllowsRollback(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/rollback=%d", command, opt), func(t *testing.T) {
 				ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 				ctrl := gomock.NewController(t)
-				ses := newTestSession(t, ctrl)
-				defer ses.Close()
+				ses := newTestSession(t)
 				require.NoError(t, ses.SetSessionSysVar(ctx, "mo_rollback_txn_on_error", opt))
 				getPu(ses.GetService()).SV.SkipCheckPrivilege = true
 				storage := mock_frontend.NewMockEngine(ctrl)
@@ -78,7 +77,7 @@ func TestExecRequestRoleRuleCatalogFailureAllowsRollback(t *testing.T) {
 				defer stubs.Reset()
 				run := func(cmd CommandType, statement string) *Response {
 					t.Helper()
-					ec := newTestExecCtx(ctx, ctrl)
+					ec := &ExecCtx{reqCtx: ctx}
 					defer ec.Close()
 					resp, err := ExecRequest(ses, ec, &Request{cmd: cmd, data: []byte(statement)})
 					require.NoError(t, err)
@@ -116,9 +115,7 @@ func (r *statementPolicyVersionReader) ReadTableContentVersions(_ context.Contex
 }
 
 func TestRoleRuleAndObjectPrivilegesShareStatementSnapshot(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetTenantInfo(&TenantInfo{Tenant: "fixture", User: "reader", DefaultRole: "reader", TenantID: 3, UserID: 4, DefaultRoleID: 5})
 
 	first := timestamp.Timestamp{PhysicalTime: 10}
@@ -159,7 +156,7 @@ func TestRoleRuleAndObjectPrivilegesShareStatementSnapshot(t *testing.T) {
 		var ctx context.Context
 		ctx, cancel = context.WithCancel(defines.AttachAccountId(t.Context(), principal.account))
 		defer cancel()
-		ec := newTestExecCtx(ctx, ctrl)
+		ec := &ExecCtx{reqCtx: ctx}
 		defer ec.Close()
 		resp, err := ExecRequest(ses, ec, &Request{cmd: COM_QUERY, data: []byte("show databases")})
 		require.NoError(t, err)
@@ -200,9 +197,7 @@ func TestRoleRuleStatementSupportAllowsCDCInspectionAndCleanup(t *testing.T) {
 }
 
 func TestRoleRuleCDCRefusesBeforeTaskService(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := defines.AttachAccountId(t.Context(), sysAccountID)
 	service := &testTaskService{dTask: []task.DaemonTask{{TaskStatus: task.TaskStatus_Paused}}}
 	getPu(ses.GetService()).TaskService = service
@@ -214,7 +209,7 @@ func TestRoleRuleCDCRefusesBeforeTaskService(t *testing.T) {
 		"resume cdc task fixture", "resume cdc task fixture ''",
 	} {
 		t.Run(statement, func(t *testing.T) {
-			ec := newTestExecCtx(ctx, ctrl)
+			ec := &ExecCtx{reqCtx: ctx}
 			defer ec.Close()
 			resp, err := ExecRequest(ses, ec, &Request{cmd: COM_QUERY, data: []byte(statement)})
 			require.NoError(t, err)
@@ -228,9 +223,7 @@ func TestRoleRuleCDCRefusesBeforeTaskService(t *testing.T) {
 }
 
 func TestRoleRuleMigrationRejectsPreparedStateAtSource(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	rt := &Routine{mc: newMigrateController()}
 	rt.setSession(ses)
 	ses.SetTenantInfo(&TenantInfo{TenantID: 1, UserID: 2, DefaultRoleID: 3})

@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -77,11 +76,8 @@ func TestStripSidecarHint(t *testing.T) {
 }
 
 func TestSidecarPerformRunsLocally(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ctx := context.Background()
 
 	require.True(t, sidecarQueryMustRunLocally(ctx, ses, "/*+ SIDECAR */ PERFORM SELECT 1"))
@@ -103,11 +99,8 @@ func TestWrapForGPUExecution(t *testing.T) {
 }
 
 func TestRewriteTablesForGPUUsesSessionSQLMode(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
 
-	ses := newTestSession(t, ctrl)
-	defer ses.Close()
+	ses := newTestSession(t)
 	ses.SetDatabaseName("testdb")
 	require.NoError(t, ses.SetSessionSysVar(context.Background(), "sql_mode", "PIPES_AS_CONCAT"))
 
@@ -740,10 +733,7 @@ func TestExecRequest_SidecarNotConfigured(t *testing.T) {
 	defer func() { debugHTTPAddr = saved }()
 	debugHTTPAddr = ""
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.txnHandler = &TxnHandler{}
 
 	execCtx := &ExecCtx{reqCtx: context.Background(), ses: ses}
@@ -764,10 +754,7 @@ func TestExecRequest_SidecarError(t *testing.T) {
 	defer func() { debugHTTPAddr = saved }()
 	debugHTTPAddr = ":8888"
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.txnHandler = &TxnHandler{}
 
 	// Point sidecar to a server that returns 500
@@ -795,10 +782,7 @@ func TestExecRequest_SidecarSuccess(t *testing.T) {
 	defer func() { debugHTTPAddr = saved }()
 	debugHTTPAddr = ":8888"
 
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ses := newTestSession(t, ctrl)
+	ses := newTestSession(t)
 	ses.txnHandler = &TxnHandler{}
 
 	// Mock sidecar that returns a valid JSONCompact response
