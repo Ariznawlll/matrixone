@@ -1998,6 +1998,9 @@ func (d *denseTombstones) block(id types.Blockid) *denseDeleteBlock {
 	defer d.mu.Unlock()
 	b := d.blocks[id]
 	if b == nil && len(d.blocks) < d.limit {
+		if d.blocks == nil {
+			d.blocks = make(map[types.Blockid]*denseDeleteBlock)
+		}
 		b = new(denseDeleteBlock)
 		d.blocks[id] = b
 	}
@@ -2010,23 +2013,27 @@ func (d *denseTombstones) block(id types.Blockid) *denseDeleteBlock {
 func (d *denseTombstones) consume(it *tombstoneBlockIterator) bool {
 	const minRun = 128
 	rows := it.rowIds[it.rowIdx:]
-	id := rows[0].CloneBlockID()
+	id := rows[0].BorrowBlockID()
 	if len(it.rowIds) < minRun || rows[0].GetRowOffset() >= objectio.BlockMaxRows {
 		return false
 	}
-	// A short tail at the end of this vector may continue in the next.
-	if len(rows) >= minRun && rows[minRun-1].CloneBlockID() != id {
-		return false
+	// Sorted rows allow a short tail only when the entire remainder
+	// targets this block. Locate the run once, outside the bitmap lock.
+	if rows[len(rows)-1].CloneBlockID() != *id {
+		if len(rows) < minRun || rows[minRun-1].CloneBlockID() != *id {
+			return false
+		}
+		_, end := ioutil.FindStartEndOfBlockFromSortedRowids(rows, id)
+		rows = rows[:end]
 	}
-	b := d.block(id)
+	b := d.block(*id)
 	if b == nil {
 		return false
 	}
 	b.mu.Lock()
 	for i := range rows {
-		r := &rows[i]
-		off := r.GetRowOffset()
-		if off >= objectio.BlockMaxRows || r.CloneBlockID() != id {
+		off := rows[i].GetRowOffset()
+		if off >= objectio.BlockMaxRows {
 			break
 		}
 		b.seen[off/64] |= 1 << (off % 64)
@@ -2233,10 +2240,7 @@ func (p *PartitionState) countTombstoneStatsWithMerge(
 	}
 	// Limit bitmap payload to 32 KiB per stream and 128 MiB per merge.
 	// At the limit, continue with the heap without rereading any blocks.
-	dense := denseTombstones{
-		blocks: make(map[types.Blockid]*denseDeleteBlock),
-		limit:  min(len(iterators)*32, 1<<17),
-	}
+	dense := denseTombstones{limit: min(len(iterators)*32, 1<<17)}
 	h, err := loadTombstoneHeads(ctx, iterators, &dense)
 	if err != nil {
 		return stats, err
@@ -2301,7 +2305,7 @@ func (p *PartitionState) countTombstoneStatsWithMerge(
 	window.flush()
 	stats.Rows += window.count
 	for _, block := range dense.blocks {
-		for _, word := range block.seen {
+		for _, word := range block.seen[:] {
 			stats.Rows += uint64(bits.OnesCount64(word))
 		}
 	}

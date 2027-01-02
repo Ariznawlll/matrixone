@@ -2196,7 +2196,7 @@ func TestMergeTombstoneWindows(t *testing.T) {
 
 func TestDenseTombstoneBudget(t *testing.T) {
 	id := types.Objectid{1}
-	d := denseTombstones{blocks: make(map[types.Blockid]*denseDeleteBlock), limit: 1}
+	d := denseTombstones{limit: 1}
 	it := &tombstoneBlockIterator{}
 	for _, blk := range []uint16{1, 2} {
 		for off := range uint32(256) {
@@ -2210,6 +2210,14 @@ func TestDenseTombstoneBudget(t *testing.T) {
 	it.rowIdx = 0
 	require.True(t, d.consume(it), "existing block can be reused even at the limit")
 	require.Equal(t, 256, it.rowIdx)
+
+	// A short tail can continue in the next vector, but scattered rows
+	// must not spend a bitmap per target just because the vector is ending.
+	d.limit = 3
+	it.rowIds = append(it.rowIds[:257], types.NewRowIDWithObjectIDBlkNumAndRowID(id, 3, 0))
+	require.False(t, d.consume(it))
+	require.Equal(t, 256, it.rowIdx)
+	require.Len(t, d.blocks, 1)
 }
 
 // Interleave eight sorted streams within each data block, then replay one
